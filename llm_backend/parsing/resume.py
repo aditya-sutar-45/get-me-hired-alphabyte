@@ -1,5 +1,6 @@
 import os
-import json
+from io import BytesIO
+
 from pypdf import PdfReader
 from dotenv import load_dotenv
 from groq import Groq
@@ -9,13 +10,9 @@ from llm.prompts import resume_system_instructions
 load_dotenv()
 
 
-def get_text_from_resume(path: str):
-    if not os.path.exists(path):
-        print(f"file not found: {path}")
-        return ""
-
+def get_text_from_resume(pdf_data: bytes) -> str:
     try:
-        reader = PdfReader(path)
+        reader = PdfReader(BytesIO(pdf_data))
         full_text = ""
 
         for i, page in enumerate(reader.pages, start=1):
@@ -57,16 +54,3 @@ def parse_resume_from_text(text: str) -> str:
     except Exception as e:
         print("LLM parsing error: ", e)
         return ""
-
-
-def main():
-    text = get_text_from_resume(
-        path="/home/adityasutar/projects/get_me_hired/voice_agent_backend/parsing/data/aditya_sutar_CV"
-    )
-    parsed_resume = parse_resume_from_text(text=text)
-
-    print(json.dumps(parsed_resume, indent=2))
-
-
-if __name__ == "__main__":
-    main()

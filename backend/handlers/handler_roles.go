@@ -2,12 +2,8 @@ package handlers
 
 import (
 	"database/sql"
-	"fmt"
-	"io"
 	"log"
 	"net/http"
-	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/TheSushantKumbhar/get_me_hired/backend/internal/database"
@@ -17,22 +13,15 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
-func HandlerRegisterUser(w http.ResponseWriter, r *http.Request, h Handler) {
-	username := r.FormValue("username")
-	email := r.FormValue("email")
-	passwordStr := r.FormValue("password")
-	resumeFile, _, err := r.FormFile("resume")
-	if err != nil {
-		log.Println("error reading resume...", err)
+func HandlerRegisterUser(w http.ResponseWriter, r *http.Request, h Handler, form MultipartForm) {
+	username := form.Fields["username"]
+	email := form.Fields["email"]
+	passwordStr := form.Fields["password"]
+	resume, ok := form.Files["resume"]
+	if !ok || len(resume.Data) == 0 {
 		RespondWithErr(w, http.StatusBadRequest, "failed to read resume...")
 		return
 	}
-	defer func() {
-		err := resumeFile.Close()
-		if err != nil {
-			panic(err)
-		}
-	}()
 
 	password, err := bcrypt.GenerateFromPassword([]byte(passwordStr), 14)
 	if err != nil {
@@ -40,42 +29,32 @@ func HandlerRegisterUser(w http.ResponseWriter, r *http.Request, h Handler) {
 		return
 	}
 
-	tempPath := filepath.Join("store", "user", "resume", fmt.Sprintf("resume_%s.pdf", uuid.NewString()))
-	if err := os.MkdirAll(filepath.Dir(tempPath), 0o755); err != nil {
-		log.Printf("failed to create resume directory: %v", err)
-		RespondWithErr(w, http.StatusInternalServerError, "something went wrong creating the path!")
+	if h.Storage == nil {
+		RespondWithErr(w, http.StatusInternalServerError, "object storage is unavailable")
 		return
 	}
-
-	dst, err := os.Create(tempPath)
+	resumeKey := "resumes/" + uuid.NewString() + ".pdf"
+	contentType := resume.ContentType
+	if contentType == "" {
+		contentType = "application/pdf"
+	}
+	if err := h.Storage.Put(r.Context(), resumeKey, contentType, resume.Data); err != nil {
+		log.Printf("failed to upload resume to R2: %v", err)
+		deleteUncommittedObject(h, resumeKey)
+		RespondWithErr(w, http.StatusInternalServerError, "failed to store resume")
+		return
+	}
+	resumeURL, err := h.Storage.PresignGet(r.Context(), resumeKey, signedURLLifetime)
 	if err != nil {
-		log.Printf("failed to create resume file: %v", err)
-		RespondWithErr(w, http.StatusInternalServerError, "something went wrong creating the path!")
+		log.Printf("failed to sign R2 resume URL: %v", err)
+		deleteUncommittedObject(h, resumeKey)
+		RespondWithErr(w, http.StatusInternalServerError, "failed to process resume")
 		return
 	}
-	_, err = io.Copy(dst, resumeFile)
-	if err != nil {
-		_ = dst.Close()
-		log.Printf("failed to copy resume: %v", err)
-		RespondWithErr(w, http.StatusInternalServerError, "something went wrong copying the resume!")
-		return
-	}
-	if err := dst.Close(); err != nil {
-		log.Printf("failed to close resume file: %v", err)
-		RespondWithErr(w, http.StatusInternalServerError, "something went wrong saving the resume!")
-		return
-	}
-
-	resumeURL, err := filepath.Abs(tempPath)
-	if err != nil {
-		fmt.Printf("error getting absolute path: %v", err)
-		RespondWithErr(w, http.StatusInternalServerError, "failed to get absolute path: ")
-		return
-	}
-
-	parsedResume, err := parseResume(resumeURL)
+	parsedResume, err := parseResume(r.Context(), resumeURL)
 	if err != nil {
 		log.Println("error parsing resume: ", err)
+		deleteUncommittedObject(h, resumeKey)
 		RespondWithErr(w, http.StatusInternalServerError, "error parsing the resume")
 		return
 	}
@@ -90,6 +69,7 @@ func HandlerRegisterUser(w http.ResponseWriter, r *http.Request, h Handler) {
 		Role:      "user",
 	})
 	if err != nil {
+		deleteUncommittedObject(h, resumeKey)
 		RespondWithErr(w, http.StatusInternalServerError, "something went wrong creating the user")
 		return
 	}
@@ -97,7 +77,7 @@ func HandlerRegisterUser(w http.ResponseWriter, r *http.Request, h Handler) {
 	userProfile, err := h.DB.CreateUserProfile(r.Context(), database.CreateUserProfileParams{
 		UserID: user.ID,
 		ResumePath: sql.NullString{
-			String: resumeURL,
+			String: resumeKey,
 			Valid:  true,
 		},
 		ParsedResume: sql.NullString{
@@ -106,6 +86,7 @@ func HandlerRegisterUser(w http.ResponseWriter, r *http.Request, h Handler) {
 		},
 	})
 	if err != nil {
+		deleteUncommittedObject(h, resumeKey)
 		RespondWithErr(w, http.StatusInternalServerError, "something went wrong creating the user")
 		return
 	}
@@ -113,13 +94,13 @@ func HandlerRegisterUser(w http.ResponseWriter, r *http.Request, h Handler) {
 	respondWithJSON(w, http.StatusCreated, models.DatabaseUserToUser(user, userProfile))
 }
 
-func HandlerRegisterCompany(w http.ResponseWriter, r *http.Request, h Handler) {
-	username := r.FormValue("username")
-	email := r.FormValue("email")
-	passwordStr := r.FormValue("password")
-	companyName := r.FormValue("company_name")
-	companyWebsite := r.FormValue("company_website")
-	companyDescription := r.FormValue("company_description")
+func HandlerRegisterCompany(w http.ResponseWriter, r *http.Request, h Handler, fields map[string]string) {
+	username := fields["username"]
+	email := fields["email"]
+	passwordStr := fields["password"]
+	companyName := fields["company_name"]
+	companyWebsite := fields["company_website"]
+	companyDescription := fields["company_description"]
 
 	password, err := utils.GeneratePassword(passwordStr)
 	if err != nil {

@@ -1,54 +1,47 @@
-# Go Backend Setup Guide
+# Go Backend
 
-This repository contains the Go backend for the project.
-Follow the steps below to set up and run it locally.
+The Go API stores uploaded resumes and custom interview PDFs in a private Cloudflare R2 bucket. Upload bodies are buffered in memory up to 10 MiB; the backend does not save upload files to local disk. The Python service receives short-lived, signed R2 read URLs for processing.
 
----
+## Runtime configuration
 
-## Prerequisites
-
-Make sure you have the following installed:
-
-- Go **1.20+**
-- Git
-
-Check Go version:
-
-```bash
-go version
-```
-
-## Get Started
-
-### Clone the Repository
-
-```bash
-git clone github.com/aditya-sutar-45/get-me-hired-alphabyte
-cd get-me-hired-alphabyte/backend
-```
-
-### Setup environment variables
-
-At the root of the backend create a .env file and:
+Set these values as environment variables or in a local `.env` file. `.env` is optional and is excluded from the Docker build context.
 
 ```env
 PORT=3000
-DB_URL=YOUR_POSTGRESQL_URL
-LOCAL_STORE_PATH=path/to/your/local/store
+DB_URL=postgres://USER:PASSWORD@HOST:5432/DATABASE?sslmode=require
+
+R2_ACCOUNT_ID=your-cloudflare-account-id
+R2_BUCKET_NAME=your-private-bucket
+R2_ACCESS_KEY_ID=your-r2-access-key-id
+R2_SECRET_ACCESS_KEY=your-r2-secret-access-key
+
+LLM_SERVER_URL=http://localhost:5000
+CORS_ALLOWED_ORIGINS=http://localhost:5173
 ```
 
-### Build and run the backend
+`DB_URL` query parameters are preserved. Set `DB_SSLMODE` and/or `DB_SSLROOTCERT` to override those individual parameters when needed. `CORS_ALLOWED_ORIGINS` accepts a comma-separated list. The defaults are suitable only for local development.
 
-```bash
-make build
-make run
-```
+`LLM_SERVER_URL` should be the reachable base URL for the Python service. The local default is `http://localhost:5000`.
 
-The server entry point is `cmd/server`. `make build` writes the binary to `bin/server`; `make run` builds it and starts it.
+## Cloudflare R2
 
-You can also build and run manually:
+Create a private R2 bucket and an R2 API token with object read, write, and delete access for that bucket. Keep the access key and secret in deployment secrets; do not put them in frontend configuration. Configure the four `R2_*` variables above. The Go API uses the account endpoint and the S3-compatible `auto` region.
+
+Resume objects use generated keys under `resumes/`. The existing `resume_path` API/DB field contains that key. Custom interview PDFs use `knowledge-bases/{job-id}.pdf` and are removed when their job is deleted. The bucket should remain private; the Python service reads objects through signed URLs that expire after ten minutes.
+
+## Run locally
 
 ```bash
 go build -o bin/server ./cmd/server
 ./bin/server
 ```
+
+## Build the container
+
+Run this from the `backend` directory:
+
+```bash
+docker build -t get-me-hired-backend .
+```
+
+Provide the runtime variables through the container platform's secret/configuration settings. The Docker build excludes `.env` and any `store/` contents.

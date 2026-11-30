@@ -1,0 +1,8 @@
+.env
+.env.*
+**/.env
+**/.env.*
+.git
+bin/
+store/
+**/store/

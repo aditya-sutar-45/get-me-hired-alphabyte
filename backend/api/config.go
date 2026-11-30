@@ -1,8 +1,20 @@
 // Package api
 package api
 
-import "github.com/TheSushantKumbhar/get_me_hired/backend/internal/database"
+import (
+	"context"
+	"time"
+
+	"github.com/TheSushantKumbhar/get_me_hired/backend/internal/database"
+)
+
+type ObjectStorage interface {
+	Put(ctx context.Context, key, contentType string, body []byte) error
+	PresignGet(ctx context.Context, key string, expires time.Duration) (string, error)
+	Delete(ctx context.Context, key string) error
+}
 
 type APIConfig struct {
-	DB *database.Queries
+	DB      *database.Queries
+	Storage ObjectStorage
 }

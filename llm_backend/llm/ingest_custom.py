@@ -1,19 +1,31 @@
 import os
-from langchain_community.document_loaders import PyPDFLoader
-from langchain_core import embeddings
+from functools import lru_cache
+from io import BytesIO
+
+from langchain_core.documents import Document
 from langchain_pinecone import PineconeVectorStore
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from pinecone import Pinecone
+from pypdf import PdfReader
 from llm.embeddings import get_embeddings
 
-embeddings = get_embeddings()
-pc = Pinecone(api_key=os.environ["PINECONE_API_KEY"])
-index = pc.Index(os.environ["INDEX_NAME"])
+
+def documents_from_pdf(pdf_data: bytes) -> list[Document]:
+    reader = PdfReader(BytesIO(pdf_data))
+    return [
+        Document(page_content=page.extract_text() or "", metadata={"page": page_number})
+        for page_number, page in enumerate(reader.pages)
+    ]
 
 
-def ingest_kb(path: str, job_id: str):
-    loader = PyPDFLoader(path)
-    documents = loader.load()
+@lru_cache(maxsize=1)
+def _index():
+    client = Pinecone(api_key=os.environ["PINECONE_API_KEY"])
+    return client.Index(os.environ["INDEX_NAME"])
+
+
+def ingest_kb(pdf_data: bytes, job_id: str):
+    documents = documents_from_pdf(pdf_data)
 
     splitter = RecursiveCharacterTextSplitter(chunk_size=800, chunk_overlap=200)
     chunks = splitter.split_documents(documents=documents)
@@ -21,7 +33,7 @@ def ingest_kb(path: str, job_id: str):
     PineconeVectorStore.from_documents(
         chunks,
         index_name=os.environ["INDEX_NAME"],
-        embedding=embeddings,
+        embedding=get_embeddings(),
         namespace=job_id,
     )
 
@@ -30,7 +42,7 @@ def ingest_kb(path: str, job_id: str):
 
 def fetch_default_docs(kb_id):
     vector_store = PineconeVectorStore(
-        embedding=embeddings, index=index, namespace=kb_id
+        embedding=get_embeddings(), index=_index(), namespace=kb_id
     )
     dim = 1024
     v = [0.0] * dim
@@ -40,7 +52,7 @@ def fetch_default_docs(kb_id):
 
 def search_kb(kb_id, search):
     vector_store = PineconeVectorStore(
-        embedding=embeddings, index=index, namespace=kb_id
+        embedding=get_embeddings(), index=_index(), namespace=kb_id
     )
     dim = 1024
     v = [0.0] * dim

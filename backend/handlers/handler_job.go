@@ -1,13 +1,9 @@
 package handlers
 
 import (
-	"bytes"
-	"context"
 	"encoding/json"
-	"fmt"
-	"io"
+	"log"
 	"net/http"
-	"os"
 	"time"
 
 	"github.com/TheSushantKumbhar/get_me_hired/backend/internal/database"
@@ -35,54 +31,58 @@ func (h Handler) HandlerCreateJob(w http.ResponseWriter, r *http.Request, user d
 		Languages       []string `json:"languages"`
 	}
 
+	form, err := readMultipartForm(w, r)
+	if err != nil {
+		RespondWithErr(w, http.StatusBadRequest, "failed to parse form")
+		return
+	}
 	params := Parameters{}
 
-	jsonStr := r.FormValue("params")
+	jsonStr := form.Fields["params"]
 	if jsonStr == "" {
 		RespondWithErr(w, http.StatusBadRequest, "missing params")
 		return
 	}
 
-	err := json.Unmarshal([]byte(jsonStr), &params)
+	err = json.Unmarshal([]byte(jsonStr), &params)
 	if err != nil {
 		RespondWithErr(w, http.StatusBadRequest, "could not decode json")
 		return
 	}
 	jobID := uuid.New()
+	kbKey := ""
 
 	if params.CustomInterview {
-		kb, _, err := r.FormFile("knowledge_base")
-		if err != nil {
+		kb, ok := form.Files["knowledge_base"]
+		if !ok || len(kb.Data) == 0 {
 			RespondWithErr(w, http.StatusBadRequest, "invalid file")
 			return
 		}
-
-		tempPath := fmt.Sprintf("./store/jobs/knowledge_base/kb_%s", jobID)
-		dst, err := os.Create(tempPath)
-		if err != nil {
-			RespondWithErr(w, http.StatusInternalServerError, "something went wrong creating the path!")
+		if h.Storage == nil {
+			RespondWithErr(w, http.StatusInternalServerError, "object storage is unavailable")
 			return
 		}
-		defer func() {
-			err := dst.Close()
-			if err != nil {
-				panic(err)
-			}
-		}()
-		_, err = io.Copy(dst, kb)
-		if err != nil {
-			RespondWithErr(w, http.StatusInternalServerError, "something went wrong copying the resume!")
+		kbKey = "knowledge-bases/" + jobID.String() + ".pdf"
+		contentType := kb.ContentType
+		if contentType == "" {
+			contentType = "application/pdf"
+		}
+		if err := h.Storage.Put(r.Context(), kbKey, contentType, kb.Data); err != nil {
+			log.Printf("failed to upload knowledge base to R2: %v", err)
+			deleteUncommittedObject(h, kbKey)
+			RespondWithErr(w, http.StatusInternalServerError, "failed to store knowledge base")
 			return
 		}
-
-		storePath := os.Getenv("LOCAL_STORE_PATH")
-		if storePath == "" {
-			RespondWithErr(w, http.StatusInternalServerError, "store path is empty")
+		kbURL, err := h.Storage.PresignGet(r.Context(), kbKey, signedURLLifetime)
+		if err != nil {
+			log.Printf("failed to sign R2 knowledge base URL: %v", err)
+			deleteUncommittedObject(h, kbKey)
+			RespondWithErr(w, http.StatusInternalServerError, "something went wrong ingesting")
 			return
 		}
-		kbPath := fmt.Sprintf("%s/jobs/knowledge_base/kb_%s", storePath, jobID)
-		err = ingest(kbPath, jobID)
+		err = ingestKnowledgeBase(r.Context(), kbURL, jobID.String())
 		if err != nil {
+			deleteUncommittedObject(h, kbKey)
 			RespondWithErr(w, http.StatusInternalServerError, "something went wrong ingesting")
 			return
 		}
@@ -100,6 +100,9 @@ func (h Handler) HandlerCreateJob(w http.ResponseWriter, r *http.Request, user d
 		CreatedBy:       user.ID,
 	})
 	if err != nil {
+		if kbKey != "" {
+			deleteUncommittedObject(h, kbKey)
+		}
 		RespondWithErr(w, http.StatusInternalServerError, "could not create job")
 		return
 	}
@@ -153,10 +156,14 @@ func (h Handler) HandlerDeleteJobByID(w http.ResponseWriter, r *http.Request, u 
 		return
 	}
 
-	err = h.DB.DeleteJobByID(context.TODO(), jobID)
+	err = h.DB.DeleteJobByID(r.Context(), jobID)
 	if err != nil {
 		RespondWithErr(w, http.StatusInternalServerError, "error deleting the job")
 		return
+	}
+	if h.Storage != nil && job.CustomInterview {
+		kbKey := "knowledge-bases/" + jobID.String() + ".pdf"
+		deleteCommittedObject(h, kbKey)
 	}
 
 	type Response struct {
@@ -168,17 +175,4 @@ func (h Handler) HandlerDeleteJobByID(w http.ResponseWriter, r *http.Request, u 
 	}
 
 	respondWithJSON(w, http.StatusOK, res)
-}
-
-func ingest(path string, id uuid.UUID) error {
-	jsonData, _ := json.Marshal(map[string]string{
-		"kb_path": path,
-		"job_id":  id.String(),
-	})
-
-	_, err := http.Post("http://localhost:5000/ingest_kb",
-		"application/json",
-		bytes.NewBuffer(jsonData),
-	)
-	return err
 }

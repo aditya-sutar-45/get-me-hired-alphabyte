@@ -1,10 +1,8 @@
 package handlers
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
-	"io"
 	"log"
 	"net/http"
 	"time"
@@ -19,23 +17,23 @@ import (
 var secretKey string = "hello world"
 
 func (h Handler) HandlerCreateUser(w http.ResponseWriter, r *http.Request) {
-	err := r.ParseMultipartForm(100) // 10MB max
+	form, err := readMultipartForm(w, r)
 	if err != nil {
 		log.Println(err)
 		RespondWithErr(w, http.StatusBadRequest, "failed to parse form")
 		return
 	}
 
-	role := r.FormValue("role")
+	role := form.Fields["role"]
 	if role != "user" && role != "company" {
 		RespondWithErr(w, http.StatusBadRequest, "invalid role")
 		return
 	}
 
 	if role == "user" {
-		HandlerRegisterUser(w, r, h)
+		HandlerRegisterUser(w, r, h, form)
 	} else {
-		HandlerRegisterCompany(w, r, h)
+		HandlerRegisterCompany(w, r, h, form.Fields)
 	}
 }
 
@@ -186,39 +184,4 @@ func (h Handler) HandlerFindUserByUsername(w http.ResponseWriter, r *http.Reques
 
 	log.Println("error in some role related thign idk")
 	RespondWithErr(w, http.StatusNotFound, "user not found")
-}
-
-func parseResume(path string) (string, error) {
-	data := map[string]string{
-		"resume_path": path,
-	}
-
-	jsonData, err := json.Marshal(data)
-	if err != nil {
-		return "", fmt.Errorf("failed to encode json %v", err)
-	}
-
-	// baseURL := os.Getenv("LLM_SERVER_URL")
-	baseURL := "http://localhost:5000"
-	url := fmt.Sprintf("%v/parse", baseURL)
-	resp, err := http.Post(url, "application/json", bytes.NewBuffer(jsonData))
-	if err != nil {
-		return "", fmt.Errorf("failed to reach parser: %v", err)
-	}
-	defer func() {
-		if cerr := resp.Body.Close(); cerr != nil {
-			log.Printf("failed to close response body %v", cerr)
-		}
-	}()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return "", fmt.Errorf("failed to read parsed response: %v", err)
-	}
-
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("parser returned error: %s", string(body))
-	}
-
-	return string(body), nil
 }

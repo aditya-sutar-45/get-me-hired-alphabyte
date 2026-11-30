@@ -15,6 +15,7 @@ from pypdf.generic import TreeObject
 from llm.feedback_chain import generate_pairs, get_feedback, retrieve_context
 from llm.ingest_custom import fetch_default_docs, ingest_kb, search_kb
 from parsing.resume import get_text_from_resume, parse_resume_from_text
+from pdf_fetch import fetch_signed_pdf
 
 import asyncio
 import logging
@@ -268,12 +269,11 @@ Instructions:
 def parse_resume():
     try:
         data = request.get_json(silent=True)
-        if not data or "resume_path" not in data:
-            return jsonify({"error": "missing resume_path"}), 400
+        if not data or "resume_url" not in data:
+            return jsonify({"error": "missing resume_url"}), 400
 
-        path = data["resume_path"]
-
-        text = get_text_from_resume(path=path)
+        pdf_data = fetch_signed_pdf(data["resume_url"])
+        text = get_text_from_resume(pdf_data=pdf_data)
         if not text:
             return jsonify({"error": "failed to extract text from resume"}), 500
 
@@ -291,15 +291,15 @@ def parse_resume():
 def ingest_knowledge_base():
     try:
         data = request.get_json()
-        if not data or "kb_path" not in data:
+        if not data or "kb_url" not in data:
             return jsonify({"error": "missing knowledge base"}), 400
         if not data or "job_id" not in data:
             return jsonify({"error": "missing knowledge base"}), 400
 
-        path = data["kb_path"]
+        pdf_data = fetch_signed_pdf(data["kb_url"])
         job_id = data["job_id"]
 
-        ingest_kb(path, job_id)
+        ingest_kb(pdf_data, job_id)
 
         return jsonify({"message": "success"}), 200
     except Exception as e:
