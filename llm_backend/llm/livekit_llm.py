@@ -2,7 +2,7 @@ import os
 from typing import Annotated, List, TypedDict, cast
 from dotenv import load_dotenv
 from langchain_core.documents import Document
-from langchain_ollama import ChatOllama
+from langchain_groq import ChatGroq
 from langchain_pinecone import PineconeVectorStore
 from llm.embeddings import get_embeddings
 from pinecone import Pinecone
@@ -15,9 +15,12 @@ from llm.prompts import interview_prompt
 load_dotenv()
 
 # idk
-llm = ChatOllama(
-    model=os.environ["OLLAMA_MODEL_NAME"],
+llm = ChatGroq(
+    model=os.getenv(
+        "GROQ_VOICE_MODEL", os.getenv("GROQ_MODEL", "openai/gpt-oss-20b")
+    ),
     temperature=0.1,
+    reasoning_format="hidden",
 )
 embeddings = get_embeddings()
 pc = Pinecone(api_key=os.environ["PINECONE_API_KEY"])

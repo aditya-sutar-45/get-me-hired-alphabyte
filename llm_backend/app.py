@@ -34,7 +34,7 @@ async def entrypoint(ctx: JobContext):
             language="en-US",
         ),
         llm=groq.LLM(
-            model=os.getenv("GROQ_VOICE_MODEL", "llama-3.3-70b-versatile"),
+            model=os.getenv("GROQ_VOICE_MODEL", "openai/gpt-oss-20b"),
             temperature=0.8,
         ),
         tts=elevenlabs.TTS(
