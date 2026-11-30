@@ -1,25 +1,23 @@
 package handlers
 
 import (
-	"encoding/json"
-	"fmt"
-	"log"
+	"database/sql"
+	"errors"
+	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/TheSushantKumbhar/get_me_hired/backend/models"
+	"github.com/TheSushantKumbhar/get_me_hired/backend/utils"
 	"github.com/go-chi/chi/v5"
-	"github.com/golang-jwt/jwt/v5"
-	"github.com/google/uuid"
 	"golang.org/x/crypto/bcrypt"
 )
-
-var secretKey string = "hello world"
 
 func (h Handler) HandlerCreateUser(w http.ResponseWriter, r *http.Request) {
 	form, err := readMultipartForm(w, r)
 	if err != nil {
-		log.Println(err)
+		slog.Warn("rejected invalid multipart registration request", "error", err)
 		RespondWithErr(w, http.StatusBadRequest, "failed to parse form")
 		return
 	}
@@ -44,42 +42,36 @@ func (h Handler) HandlerLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	params := Parameters{}
-	decorder := json.NewDecoder(r.Body)
-	err := decorder.Decode(&params)
-	if err != nil {
-		RespondWithErr(w, http.StatusBadRequest, fmt.Sprintf("error parsing json: %v\n", err))
+	if err := decodeJSONRequest(w, r, &params, 64<<10); err != nil {
+		RespondWithErr(w, http.StatusBadRequest, "invalid JSON request")
 		return
 	}
-
-	log.Println("json found getting user from database")
+	username, err := validateLoginFields(params.Username, params.Password)
+	if err != nil {
+		RespondWithErr(w, http.StatusBadRequest, "username and password are required")
+		return
+	}
+	params.Username = username
 
 	user, err := h.DB.GetUserByUsername(r.Context(), params.Username)
 	if err != nil {
-		log.Println(err)
-		log.Println("whyyyyy")
-		RespondWithErr(w, http.StatusNotFound, "user not found")
+		if !errors.Is(err, sql.ErrNoRows) {
+			slog.Error("login database lookup failed", "error", err)
+		}
+		RespondWithErr(w, http.StatusUnauthorized, "invalid username or password")
 		return
 	}
-
-	log.Println("got user from database")
 
 	err = bcrypt.CompareHashAndPassword([]byte(user.Password), []byte(params.Password))
 	if err != nil {
-		RespondWithErr(w, http.StatusBadRequest, "incorrect username / password")
+		RespondWithErr(w, http.StatusUnauthorized, "invalid username or password")
 		return
 	}
 
-	userID := user.ID
-	userIDStr := userID.String()
-
-	claims := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.RegisteredClaims{
-		Issuer:    userIDStr,
-		ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour * 24)), // 1 day
-	})
-
-	token, err := claims.SignedString([]byte(secretKey))
+	token, err := utils.SignUserToken(user.ID, h.JWTSecret, 24*time.Hour)
 	if err != nil {
-		RespondWithErr(w, http.StatusInternalServerError, fmt.Sprintf("couldn not generate token: %v\n", err))
+		slog.Error("failed to sign login token", "error", err)
+		RespondWithErr(w, http.StatusInternalServerError, "could not create session")
 		return
 	}
 
@@ -88,6 +80,11 @@ func (h Handler) HandlerLogin(w http.ResponseWriter, r *http.Request) {
 		Value:    token,
 		Expires:  time.Now().Add(time.Hour * 24), // 1 day
 		HttpOnly: true,
+		Secure:   h.CookieSecure,
+		SameSite: h.CookieSameSite,
+		// Keep the original /v1 scope so an older jwt cookie with the browser's
+		// default /v1 path is replaced instead of shadowing this new session.
+		Path: "/v1",
 	}
 
 	http.SetCookie(w, &cookie)
@@ -109,23 +106,18 @@ func (h Handler) HandlerUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	token, err := jwt.ParseWithClaims(cookie.Value, &jwt.RegisteredClaims{}, func(token *jwt.Token) (interface{}, error) {
-		return []byte(secretKey), nil
-	})
+	userID, err := utils.ParseUserToken(cookie.Value, h.JWTSecret)
 	if err != nil {
 		RespondWithErr(w, http.StatusUnauthorized, "unauthenticated")
 		return
 	}
 
-	claims := token.Claims.(*jwt.RegisteredClaims)
-	userID, err := uuid.Parse(claims.Issuer)
-	if err != nil {
-		RespondWithErr(w, http.StatusUnauthorized, "user id invalid")
-		return
-	}
 	user, err := h.DB.GetUserByID(r.Context(), userID)
 	if err != nil {
-		RespondWithErr(w, http.StatusNotFound, "user not found")
+		if !errors.Is(err, sql.ErrNoRows) {
+			slog.Error("failed to load current user", "error", err)
+		}
+		RespondWithErr(w, http.StatusUnauthorized, "unauthenticated")
 		return
 	}
 
@@ -133,13 +125,19 @@ func (h Handler) HandlerUser(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h Handler) HandlerLogout(w http.ResponseWriter, r *http.Request) {
-	cookie := http.Cookie{
-		Name:     "jwt",
-		Value:    "",
-		Expires:  time.Now().Add(-time.Hour),
-		HttpOnly: true,
+	for _, path := range []string{"/v1", "/"} {
+		cookie := http.Cookie{
+			Name:     "jwt",
+			Value:    "",
+			Expires:  time.Now().Add(-time.Hour),
+			MaxAge:   -1,
+			HttpOnly: true,
+			Secure:   h.CookieSecure,
+			SameSite: h.CookieSameSite,
+			Path:     path,
+		}
+		http.SetCookie(w, &cookie)
 	}
-	http.SetCookie(w, &cookie)
 
 	type Response struct {
 		Message string `json:"message"`
@@ -152,18 +150,25 @@ func (h Handler) HandlerLogout(w http.ResponseWriter, r *http.Request) {
 
 func (h Handler) HandlerFindUserByUsername(w http.ResponseWriter, r *http.Request) {
 	username := chi.URLParam(r, "username")
+	username = strings.TrimSpace(username)
+	if err := validateUsername(username); err != nil {
+		RespondWithErr(w, http.StatusBadRequest, "invalid username")
+		return
+	}
 
 	user, err := h.DB.GetUserByUsername(r.Context(), username)
 	if err != nil {
-		log.Println(err)
+		if !errors.Is(err, sql.ErrNoRows) {
+			slog.Error("user lookup failed", "error", err)
+		}
 		RespondWithErr(w, http.StatusNotFound, "User Not Found")
 		return
 	}
-	log.Println(user.Role)
 
 	if user.Role == "user" || user.Role == "admin" {
 		userProfile, err := h.DB.GetUserProfileByID(r.Context(), user.ID)
 		if err != nil {
+			slog.Error("user profile lookup failed", "user_id", user.ID, "error", err)
 			RespondWithErr(w, http.StatusNotFound, "user not found")
 			return
 		}
@@ -175,6 +180,7 @@ func (h Handler) HandlerFindUserByUsername(w http.ResponseWriter, r *http.Reques
 	if user.Role == "company" {
 		companyProfile, err := h.DB.GetCompanyProfileByID(r.Context(), user.ID)
 		if err != nil {
+			slog.Error("company profile lookup failed", "user_id", user.ID, "error", err)
 			RespondWithErr(w, http.StatusNotFound, "user not found")
 			return
 		}
@@ -182,6 +188,6 @@ func (h Handler) HandlerFindUserByUsername(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	log.Println("error in some role related thign idk")
+	slog.Error("user has unsupported account role", "user_id", user.ID)
 	RespondWithErr(w, http.StatusNotFound, "user not found")
 }

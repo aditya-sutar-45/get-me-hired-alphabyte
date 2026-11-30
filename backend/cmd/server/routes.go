@@ -6,8 +6,7 @@ import (
 )
 
 func setupRoutes(r *chi.Mux, h *handlers.Handler, m *Middleware) {
-	r.Get("/healthz", handlers.HandlerReadiness)
-	r.Get("/error", handlers.HandlerError)
+	r.Get("/healthz", h.HandlerReadiness)
 
 	r.Post("/users", h.HandlerCreateUser)
 	r.Get("/users/{username}", h.HandlerFindUserByUsername)

@@ -18,7 +18,7 @@ SET
   hints_used = $5,
   submitted_code = $6,
   updated_at = NOW()
-WHERE id = $1
+WHERE id = $1 AND user_id = $7
 RETURNING *;
 
 -- name: GetCompleteSessionsByUserID :many

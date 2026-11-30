@@ -2,7 +2,7 @@ package handlers
 
 import (
 	"database/sql"
-	"log"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -14,17 +14,27 @@ import (
 )
 
 func HandlerRegisterUser(w http.ResponseWriter, r *http.Request, h Handler, form MultipartForm) {
-	username := form.Fields["username"]
-	email := form.Fields["email"]
+	username, email, err := validateRegistrationFields(
+		form.Fields["username"], form.Fields["email"], form.Fields["password"],
+	)
+	if err != nil {
+		RespondWithErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	passwordStr := form.Fields["password"]
 	resume, ok := form.Files["resume"]
 	if !ok || len(resume.Data) == 0 {
-		RespondWithErr(w, http.StatusBadRequest, "failed to read resume...")
+		RespondWithErr(w, http.StatusBadRequest, "resume PDF is required")
+		return
+	}
+	if err := validatePDFUpload(resume, "resume"); err != nil {
+		RespondWithErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
 	password, err := bcrypt.GenerateFromPassword([]byte(passwordStr), 14)
 	if err != nil {
+		slog.Error("failed to hash user password", "error", err)
 		RespondWithErr(w, http.StatusInternalServerError, "something went wrong!")
 		return
 	}
@@ -34,26 +44,22 @@ func HandlerRegisterUser(w http.ResponseWriter, r *http.Request, h Handler, form
 		return
 	}
 	resumeKey := "resumes/" + uuid.NewString() + ".pdf"
-	contentType := resume.ContentType
-	if contentType == "" {
-		contentType = "application/pdf"
-	}
-	if err := h.Storage.Put(r.Context(), resumeKey, contentType, resume.Data); err != nil {
-		log.Printf("failed to upload resume to R2: %v", err)
+	if err := h.Storage.Put(r.Context(), resumeKey, "application/pdf", resume.Data); err != nil {
+		slog.Error("failed to upload resume to R2", "error", err)
 		deleteUncommittedObject(h, resumeKey)
 		RespondWithErr(w, http.StatusInternalServerError, "failed to store resume")
 		return
 	}
 	resumeURL, err := h.Storage.PresignGet(r.Context(), resumeKey, signedURLLifetime)
 	if err != nil {
-		log.Printf("failed to sign R2 resume URL: %v", err)
+		slog.Error("failed to sign R2 resume URL", "error", err)
 		deleteUncommittedObject(h, resumeKey)
 		RespondWithErr(w, http.StatusInternalServerError, "failed to process resume")
 		return
 	}
 	parsedResume, err := parseResume(r.Context(), resumeURL)
 	if err != nil {
-		log.Println("error parsing resume: ", err)
+		slog.Error("LLM resume parsing failed", "error", err)
 		deleteUncommittedObject(h, resumeKey)
 		RespondWithErr(w, http.StatusInternalServerError, "error parsing the resume")
 		return
@@ -69,8 +75,9 @@ func HandlerRegisterUser(w http.ResponseWriter, r *http.Request, h Handler, form
 		Role:      "user",
 	})
 	if err != nil {
+		slog.Error("user record creation failed")
 		deleteUncommittedObject(h, resumeKey)
-		RespondWithErr(w, http.StatusInternalServerError, "something went wrong creating the user")
+		RespondWithErr(w, http.StatusInternalServerError, "could not create user")
 		return
 	}
 
@@ -86,8 +93,9 @@ func HandlerRegisterUser(w http.ResponseWriter, r *http.Request, h Handler, form
 		},
 	})
 	if err != nil {
+		slog.Error("user profile creation failed", "user_id", user.ID, "error", err)
 		deleteUncommittedObject(h, resumeKey)
-		RespondWithErr(w, http.StatusInternalServerError, "something went wrong creating the user")
+		RespondWithErr(w, http.StatusInternalServerError, "could not create user profile")
 		return
 	}
 
@@ -95,12 +103,19 @@ func HandlerRegisterUser(w http.ResponseWriter, r *http.Request, h Handler, form
 }
 
 func HandlerRegisterCompany(w http.ResponseWriter, r *http.Request, h Handler, fields map[string]string) {
-	username := fields["username"]
-	email := fields["email"]
+	username, email, err := validateRegistrationFields(fields["username"], fields["email"], fields["password"])
+	if err != nil {
+		RespondWithErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	passwordStr := fields["password"]
-	companyName := fields["company_name"]
-	companyWebsite := fields["company_website"]
-	companyDescription := fields["company_description"]
+	companyName, companyWebsite, companyDescription, err := validateCompanyFields(
+		fields["company_name"], fields["company_website"], fields["company_description"],
+	)
+	if err != nil {
+		RespondWithErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
 
 	password, err := utils.GeneratePassword(passwordStr)
 	if err != nil {
@@ -118,6 +133,7 @@ func HandlerRegisterCompany(w http.ResponseWriter, r *http.Request, h Handler, f
 		Role:      "company",
 	})
 	if err != nil {
+		slog.Error("company user record creation failed")
 		RespondWithErr(w, http.StatusInternalServerError, "something went wrong creating user")
 		return
 	}
@@ -129,6 +145,7 @@ func HandlerRegisterCompany(w http.ResponseWriter, r *http.Request, h Handler, f
 		CompanyDescription: companyDescription,
 	})
 	if err != nil {
+		slog.Error("company profile creation failed", "user_id", user.ID, "error", err)
 		RespondWithErr(w, http.StatusInternalServerError, "something went wrong creating the user")
 		return
 	}
@@ -140,6 +157,7 @@ func HandlerGetProfileByRole(w http.ResponseWriter, r *http.Request, h Handler, 
 	if user.Role == "user" || user.Role == "admin" {
 		userProfile, err := h.DB.GetUserProfileByID(r.Context(), user.ID)
 		if err != nil {
+			slog.Error("user profile lookup failed", "user_id", user.ID, "error", err)
 			RespondWithErr(w, http.StatusNotFound, "user not found")
 			return
 		}
@@ -150,10 +168,12 @@ func HandlerGetProfileByRole(w http.ResponseWriter, r *http.Request, h Handler, 
 	if user.Role == "company" {
 		companyProfile, err := h.DB.GetCompanyProfileByID(r.Context(), user.ID)
 		if err != nil {
+			slog.Error("company profile lookup failed", "user_id", user.ID, "error", err)
 			RespondWithErr(w, http.StatusNotFound, "user not found")
 			return
 		}
 		respondWithJSON(w, http.StatusAccepted, models.DatabaseCompanyToCompany(user, companyProfile))
 		return
 	}
+	RespondWithErr(w, http.StatusNotFound, "user not found")
 }

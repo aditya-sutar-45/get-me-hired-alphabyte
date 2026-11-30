@@ -8,6 +8,8 @@ import (
 )
 
 const maxMultipartBodyBytes int64 = 10 << 20
+const maxMultipartFieldBytes int64 = 64 << 10
+const maxMultipartParts = 16
 
 type UploadedFile struct {
 	Filename    string
@@ -33,6 +35,7 @@ func readMultipartForm(w http.ResponseWriter, r *http.Request) (MultipartForm, e
 		Fields: make(map[string]string),
 		Files:  make(map[string]UploadedFile),
 	}
+	partCount := 0
 	for {
 		part, err := reader.NextPart()
 		if err == io.EOF {
@@ -41,11 +44,20 @@ func readMultipartForm(w http.ResponseWriter, r *http.Request) (MultipartForm, e
 		if err != nil {
 			return MultipartForm{}, fmt.Errorf("read multipart form: %w", err)
 		}
+		partCount++
+		if partCount > maxMultipartParts {
+			_ = part.Close()
+			return MultipartForm{}, fmt.Errorf("multipart form exceeds the %d-part limit", maxMultipartParts)
+		}
 
 		name := part.FormName()
 		filename := part.FileName()
 		contentType := part.Header.Get("Content-Type")
-		data, readErr := io.ReadAll(part)
+		partLimit := maxMultipartBodyBytes + 1
+		if filename == "" {
+			partLimit = maxMultipartFieldBytes + 1
+		}
+		data, readErr := io.ReadAll(io.LimitReader(part, partLimit))
 		closeErr := part.Close()
 		if readErr != nil {
 			return MultipartForm{}, fmt.Errorf("read multipart part: %w", readErr)
@@ -58,8 +70,20 @@ func readMultipartForm(w http.ResponseWriter, r *http.Request) (MultipartForm, e
 			continue
 		}
 		if filename == "" {
+			if int64(len(data)) > maxMultipartFieldBytes {
+				return MultipartForm{}, fmt.Errorf("multipart field %q exceeds the %d-byte limit", name, maxMultipartFieldBytes)
+			}
+			if _, exists := form.Fields[name]; exists {
+				return MultipartForm{}, fmt.Errorf("duplicate multipart field %q", name)
+			}
 			form.Fields[name] = string(data)
 			continue
+		}
+		if int64(len(data)) > maxMultipartBodyBytes {
+			return MultipartForm{}, fmt.Errorf("uploaded file exceeds the 10 MiB limit")
+		}
+		if _, exists := form.Files[name]; exists {
+			return MultipartForm{}, fmt.Errorf("duplicate multipart file field %q", name)
 		}
 		if contentType != "" {
 			contentType, _, err = mime.ParseMediaType(contentType)

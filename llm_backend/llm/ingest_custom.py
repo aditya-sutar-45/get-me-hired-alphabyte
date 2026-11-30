@@ -26,6 +26,8 @@ def _index():
 
 def ingest_kb(pdf_data: bytes, job_id: str):
     documents = documents_from_pdf(pdf_data)
+    if not documents or not any(document.page_content.strip() for document in documents):
+        raise ValueError("knowledge base PDF contains no extractable text")
 
     splitter = RecursiveCharacterTextSplitter(chunk_size=800, chunk_overlap=200)
     chunks = splitter.split_documents(documents=documents)

@@ -65,8 +65,12 @@ pip install -r requirements.txt
 
 ## Run Token Server
 
+Set `APP_ENV=production` and `CORS_ALLOWED_ORIGINS` to the exact HTTPS frontend origin(s), comma-separated, in AWS. For local use, `CORS_ALLOWED_ORIGINS` can be `http://localhost:5173`. Set `LLM_PORT` if the service should listen on a port other than 5000. The service validates request sizes and payload shapes; HTTP access logs include request IDs, route, status, and duration, and never include request bodies.
+
+For production, install the requirements and run behind Gunicorn (the Flask development server is for local use only):
+
 ```bash
-python token_server.py
+gunicorn --bind "0.0.0.0:${LLM_PORT:-5000}" --workers 2 --timeout 180 --access-logfile - token_server:app
 ```
 
 Keep this terminal running.

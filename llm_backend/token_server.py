@@ -1,16 +1,14 @@
-from typing import Required
-from annotated_types import IsInfinite
-from flask import Flask, jsonify, request
+from flask import Flask, g, jsonify, request
 from flask_cors import CORS
 from livekit import api
 import os
 import time
 import json
 from dotenv import load_dotenv
+from werkzeug.exceptions import RequestEntityTooLarge
 
 from groq import Groq
 import lizard
-from pypdf.generic import TreeObject
 
 from llm.feedback_chain import generate_pairs, get_feedback, retrieve_context
 from llm.ingest_custom import fetch_default_docs, ingest_kb, search_kb
@@ -19,14 +17,79 @@ from pdf_fetch import fetch_signed_pdf
 
 import asyncio
 import logging
+import re
+from urllib.parse import urlsplit
+from uuid import UUID, uuid4
 
 load_dotenv()
 
 app = Flask(__name__)
-CORS(app)
+app_env = os.getenv("APP_ENV", "development").strip().lower()
+if app_env not in {"development", "test", "production"}:
+    raise RuntimeError("APP_ENV must be development, test, or production")
+cors_value = os.getenv("CORS_ALLOWED_ORIGINS", "")
+if not cors_value and app_env == "production":
+    raise RuntimeError("CORS_ALLOWED_ORIGINS is required in production")
+cors_origins = [origin.strip() for origin in cors_value.split(",") if origin.strip()]
+if not cors_origins:
+    cors_origins = ["http://localhost:5173"]
+for origin in cors_origins:
+    parsed_origin = urlsplit(origin)
+    try:
+        parsed_origin.port
+    except ValueError as exc:
+        raise RuntimeError("CORS_ALLOWED_ORIGINS contains an invalid port") from exc
+    if (
+        parsed_origin.scheme not in {"http", "https"}
+        or not parsed_origin.netloc
+        or parsed_origin.path
+        or parsed_origin.query
+        or parsed_origin.fragment
+        or parsed_origin.username
+        or parsed_origin.password
+    ):
+        raise RuntimeError("CORS_ALLOWED_ORIGINS must contain exact HTTP(S) origins")
+    if app_env == "production" and parsed_origin.scheme != "https":
+        raise RuntimeError("production CORS origins must use HTTPS")
+CORS(app, origins=cors_origins)
+app.config["MAX_CONTENT_LENGTH"] = 4 * 1024 * 1024
+MAX_CODE_CHARS = 100_000
+MAX_TRANSCRIPT_ITEMS = 500
+MAX_TRANSCRIPT_TEXT_CHARS = 10_000
+SUPPORTED_LANGUAGES = {"python", "java", "javascript", "go"}
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("avatar-control")
+if not cors_value:
+    logger.warning("CORS_ALLOWED_ORIGINS is unset; using the localhost development origin")
+
+
+@app.errorhandler(RequestEntityTooLarge)
+def request_too_large(_error):
+    return jsonify({"error": "request body exceeds the 4 MiB limit"}), 413
+
+
+@app.before_request
+def start_request_log():
+    g.request_id = uuid4().hex
+    g.request_started_at = time.monotonic()
+
+
+@app.after_request
+def finish_request_log(response):
+    request_id = getattr(g, "request_id", "unknown")
+    response.headers["X-Request-ID"] = request_id
+    started_at = getattr(g, "request_started_at", time.monotonic())
+    route = request.url_rule.rule if request.url_rule else "unmatched"
+    logger.info(
+        "request completed request_id=%s method=%s route=%s status=%s duration_ms=%.2f",
+        request_id,
+        request.method,
+        route,
+        response.status_code,
+        (time.monotonic() - started_at) * 1000,
+    )
+    return response
 
 # Store active avatar sessions
 active_avatar_sessions = {}
@@ -94,33 +157,63 @@ active_avatar_sessions = {}
 def create_room_with_metadata():
     """Generate token with job metadata in participant metadata"""
     try:
-        data = request.json
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify({"error": "request body must be a JSON object"}), 400
         participant_name = data.get("participant", "user")
+        if not isinstance(participant_name, str) or not re.fullmatch(
+            r"[A-Za-z0-9_.-]{1,64}", participant_name
+        ):
+            return jsonify({"error": "participant must be 1-64 safe characters"}), 400
         job_data = data.get("jobData", {})
         resume_data = data.get("resumeData", "")
-        enable_avatar = data.get(
-            "enableAvatar", True
-        )  # ← NEW: Default True for backward compatibility
+        enable_avatar = data.get("enableAvatar", True)
+        if not isinstance(job_data, dict):
+            return jsonify({"error": "jobData must be an object"}), 400
+        if len(json.dumps(job_data, separators=(",", ":"))) > 100_000:
+            return jsonify({"error": "jobData must be under 100 KB"}), 400
+        if not isinstance(resume_data, str) or len(resume_data) > 100_000:
+            return jsonify({"error": "resumeData must be a string under 100 KB"}), 400
+        if not isinstance(enable_avatar, bool):
+            return jsonify({"error": "enableAvatar must be a boolean"}), 400
+
+        livekit_url = os.getenv("LIVEKIT_URL")
+        livekit_api_key = os.getenv("LIVEKIT_API_KEY")
+        livekit_api_secret = os.getenv("LIVEKIT_API_SECRET")
+        if not all((livekit_url, livekit_api_key, livekit_api_secret)):
+            logger.error("LiveKit token service configuration is incomplete")
+            return jsonify({"error": "interview token service is unavailable"}), 503
+        try:
+            parsed_livekit_url = urlsplit(livekit_url)
+            parsed_livekit_url.port
+        except ValueError:
+            return jsonify({"error": "interview token service is unavailable"}), 503
+        if (
+            parsed_livekit_url.scheme not in {"wss", "https"}
+            or not parsed_livekit_url.hostname
+            or parsed_livekit_url.path
+            or parsed_livekit_url.query
+            or parsed_livekit_url.fragment
+            or parsed_livekit_url.username
+            or parsed_livekit_url.password
+        ):
+            logger.error("LiveKit token service URL is invalid")
+            return jsonify({"error": "interview token service is unavailable"}), 503
 
         # Create unique room name
-        room_name = f"interview-{participant_name}-{int(time.time())}"
-
-        print(f"Creating token for room: {room_name}")
-        print(f"Job data: {job_data}")
-        print(f"Resume: {resume_data}")
-        print(f"Avatar enabled: {enable_avatar}")  # ← NEW: Log avatar preference
+        room_name = f"interview-{participant_name}-{uuid4().hex[:12]}"
 
         # Create access token with metadata
         token = api.AccessToken(
-            api_key=os.getenv("LIVEKIT_API_KEY"),
-            api_secret=os.getenv("LIVEKIT_API_SECRET"),
+            api_key=livekit_api_key,
+            api_secret=livekit_api_secret,
         )
 
         # ← MODIFIED: Include enableAvatar in metadata
         metadata = {
             "jobData": job_data,
             "resumeData": resume_data,
-            "enableAvatar": enable_avatar,  # ← NEW: Pass avatar preference to agent
+            "enableAvatar": enable_avatar,
         }
 
         # Add job data as participant metadata
@@ -137,33 +230,37 @@ def create_room_with_metadata():
 
         jwt_token = token.to_jwt()
 
-        print(f"Token generated successfully for room: {room_name}")
+        logger.info("LiveKit interview token created")
 
         # ← MODIFIED: Include avatar_enabled in response
         return jsonify(
             {
                 "token": jwt_token,
-                "url": os.getenv("LIVEKIT_URL"),
+                "url": livekit_url,
                 "room_name": room_name,
-                "avatar_enabled": enable_avatar,  # ← NEW: Return avatar status
+                "avatar_enabled": enable_avatar,
             }
         )
 
-    except Exception as e:
-        print(f"Error in create_room_with_metadata: {e}")
-        import traceback
-
-        traceback.print_exc()
-        return jsonify({"error": str(e)}), 500
+    except Exception:
+        logger.exception("LiveKit token creation failed")
+        return jsonify({"error": "could not create interview token"}), 500
 
 
 @app.route("/analyze", methods=["POST"])
 def analyze_code():
     """Code analysis endpoint with Lizard + Groq AI"""
     try:
-        data = request.json
-        code = data.get("code", "")
-        language = data.get("language", "python")  # default to python
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify({"error": "request body must be a JSON object"}), 400
+        code = data.get("code")
+        language = data.get("language", "python")
+        if not isinstance(code, str) or not code.strip() or len(code) > MAX_CODE_CHARS:
+            return jsonify({"error": "code must be a non-empty string under 100 KB"}), 400
+        if not isinstance(language, str) or language.lower() not in SUPPORTED_LANGUAGES:
+            return jsonify({"error": "language must be python, java, javascript, or go"}), 400
+        language = language.lower()
 
         # Determine file extension based on language
         file_extensions = {
@@ -172,7 +269,7 @@ def analyze_code():
             "javascript": ".js",
             "go": ".go",
         }
-        file_ext = file_extensions.get(language.lower(), ".txt")
+        file_ext = file_extensions[language]
         filename = f"temp{file_ext}"
 
         # Analyze code complexity with Lizard
@@ -260,85 +357,135 @@ Instructions:
             }
         ), 200
 
-    except Exception as e:
-        print(f"Error in analyzing code: {e}")
-        return jsonify({"status": "error", "error": str(e)}), 500
+    except Exception:
+        logger.exception("code analysis failed")
+        return jsonify({"status": "error", "error": "code analysis failed"}), 500
 
 
 @app.route("/parse", methods=["POST"])
 def parse_resume():
-    try:
-        data = request.get_json(silent=True)
-        if not data or "resume_url" not in data:
-            return jsonify({"error": "missing resume_url"}), 400
+    from pdf_fetch import InvalidPDFDocument, InvalidPDFURL, PDFStorageError, PDFTooLarge
 
-        pdf_data = fetch_signed_pdf(data["resume_url"])
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "request body must be a JSON object"}), 400
+    resume_url = data.get("resume_url")
+    if not isinstance(resume_url, str) or not resume_url or len(resume_url) > 4096:
+        return jsonify({"error": "resume_url is required"}), 400
+    try:
+        pdf_data = fetch_signed_pdf(resume_url)
         text = get_text_from_resume(pdf_data=pdf_data)
         if not text:
-            return jsonify({"error": "failed to extract text from resume"}), 500
+            return jsonify({"error": "resume contains no extractable text"}), 422
 
         parsed_resume = parse_resume_from_text(text=text)
         if not parsed_resume:
-            return jsonify({"error": "LLM parsing failed"}), 500
+            logger.error("resume parser returned an empty result")
+            return jsonify({"error": "resume parsing failed"}), 502
 
         return parsed_resume, 200, {"Content-Type": "text/markdown; charset=utf-8"}
-    except Exception as e:
-        print(f"internal server error: {e}")
-        return jsonify({"error": f"Internal server error\n {e}"}), 500
+    except InvalidPDFURL as exc:
+        return jsonify({"error": str(exc)}), 400
+    except InvalidPDFDocument as exc:
+        return jsonify({"error": str(exc)}), 422
+    except PDFTooLarge as exc:
+        return jsonify({"error": str(exc)}), 413
+    except PDFStorageError:
+        logger.error("resume object fetch failed")
+        return jsonify({"error": "could not fetch resume from object storage"}), 502
+    except Exception:
+        logger.exception("resume parsing failed")
+        return jsonify({"error": "resume parsing failed"}), 500
 
 
 @app.route("/ingest_kb", methods=["POST"])
 def ingest_knowledge_base():
+    from pdf_fetch import InvalidPDFDocument, InvalidPDFURL, PDFStorageError, PDFTooLarge
+
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "request body must be a JSON object"}), 400
+    kb_url = data.get("kb_url")
+    job_id = data.get("job_id")
+    if not isinstance(kb_url, str) or not kb_url or len(kb_url) > 4096:
+        return jsonify({"error": "kb_url is required"}), 400
     try:
-        data = request.get_json()
-        if not data or "kb_url" not in data:
-            return jsonify({"error": "missing knowledge base"}), 400
-        if not data or "job_id" not in data:
-            return jsonify({"error": "missing knowledge base"}), 400
-
-        pdf_data = fetch_signed_pdf(data["kb_url"])
-        job_id = data["job_id"]
-
+        job_id = str(UUID(job_id))
+    except (ValueError, TypeError, AttributeError):
+        return jsonify({"error": "job_id must be a UUID"}), 400
+    try:
+        pdf_data = fetch_signed_pdf(kb_url)
         ingest_kb(pdf_data, job_id)
 
         return jsonify({"message": "success"}), 200
-    except Exception as e:
-        print(f"internal server error: {e}")
-        return jsonify({"error": f"Internal server error\n {e}"}), 500
+    except InvalidPDFURL as exc:
+        return jsonify({"error": str(exc)}), 400
+    except InvalidPDFDocument as exc:
+        return jsonify({"error": str(exc)}), 422
+    except PDFTooLarge as exc:
+        return jsonify({"error": str(exc)}), 413
+    except PDFStorageError:
+        logger.error("knowledge-base object fetch failed", extra={"job_id": job_id})
+        return jsonify({"error": "could not fetch knowledge base from object storage"}), 502
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 422
+    except Exception:
+        logger.exception("knowledge-base ingestion failed", extra={"job_id": job_id})
+        return jsonify({"error": "knowledge-base ingestion failed"}), 500
 
 
 @app.route("/kb/<kb_id>", methods=["GET"])
 def get_kb(kb_id):
+    try:
+        kb_id = str(UUID(kb_id))
+    except (ValueError, TypeError, AttributeError):
+        return jsonify({"error": "knowledge base id must be a UUID"}), 400
     search = request.args.get("search")
+    if search is not None and (len(search) > 1000 or not search.strip()):
+        return jsonify({"error": "search must contain 1-1000 characters"}), 400
 
-    if search:
-        return search_kb(kb_id, search)
-    else:
+    try:
+        if search:
+            return search_kb(kb_id, search)
         return fetch_default_docs(kb_id)
+    except Exception:
+        logger.exception("knowledge-base lookup failed", extra={"job_id": kb_id})
+        return jsonify({"error": "knowledge-base lookup failed"}), 500
 
 
 @app.route("/feedback", methods=["POST"])
 def generate_feedback():
     data = request.get_json(silent=True)
-    if not data or "transcript" not in data:
-        return jsonify({"error": "missing transcript"}), 400
-
+    if not isinstance(data, dict) or not isinstance(data.get("transcript"), list):
+        return jsonify({"error": "transcript must be an array"}), 400
     transcript = data["transcript"]
+    if not transcript or len(transcript) > MAX_TRANSCRIPT_ITEMS:
+        return jsonify({"error": "transcript must contain 1-500 items"}), 400
+    for index, item in enumerate(transcript):
+        if not isinstance(item, dict) or not isinstance(item.get("text"), str):
+            return jsonify({"error": f"transcript[{index}] must contain text"}), 400
+        if len(item["text"]) > MAX_TRANSCRIPT_TEXT_CHARS:
+            return jsonify({"error": f"transcript[{index}].text is too long"}), 400
+        speaker = item.get("speaker", "Unknown")
+        if not isinstance(speaker, str) or len(speaker) > 128:
+            return jsonify({"error": f"transcript[{index}].speaker is invalid"}), 400
 
     cleaned_transcript = [
         {
             "speaker": item.get("speaker", "Unknown"),
-            "text": item.get("text", "").strip(),
+            "text": item["text"].strip(),
         }
         for item in transcript
-        if isinstance(item, dict)
     ]
 
-    qa_pairs = generate_pairs(cleaned_transcript=cleaned_transcript)
-    context_qa_pairs = retrieve_context(qa_pairs=qa_pairs)
-    response = get_feedback(context_qa_pairs=context_qa_pairs)
-
-    return jsonify({"len": len(qa_pairs), "feedback": response}), 200
+    try:
+        qa_pairs = generate_pairs(cleaned_transcript=cleaned_transcript)
+        context_qa_pairs = retrieve_context(qa_pairs=qa_pairs)
+        response = get_feedback(context_qa_pairs=context_qa_pairs)
+        return jsonify({"len": len(qa_pairs), "feedback": response}), 200
+    except Exception:
+        logger.exception("interview feedback generation failed")
+        return jsonify({"error": "feedback generation failed"}), 500
 
 
 @app.route("/health", methods=["GET"])
@@ -354,11 +501,12 @@ def start_avatar():
     This endpoint signals the LiveKit agent to start the avatar
     """
     try:
-        data = request.json
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify({"error": "request body must be a JSON object"}), 400
         room_name = data.get("room_name")
-
-        if not room_name:
-            return jsonify({"error": "room_name is required"}), 400
+        if not isinstance(room_name, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", room_name):
+            return jsonify({"error": "room_name is invalid"}), 400
 
         if room_name not in active_avatar_sessions:
             return jsonify({"error": "Room not found"}), 404
@@ -382,7 +530,7 @@ def start_avatar():
         active_avatar_sessions[room_name]["enabled"] = True
         active_avatar_sessions[room_name]["session_id"] = session_id
 
-        logger.info(f"Avatar session started: {session_id} for room: {room_name}")
+        logger.info("avatar session started", extra={"session_id": session_id})
 
         # Here you would signal the LiveKit agent to start the avatar
         # This could be done via:
@@ -395,8 +543,8 @@ def start_avatar():
         try:
             # Send signal to agent to start avatar
             asyncio.run(signal_agent_start_avatar(room_name, session_id))
-        except Exception as e:
-            logger.warning(f"Could not signal agent: {e}")
+        except Exception:
+            logger.exception("could not signal avatar agent to start")
 
         return jsonify(
             {
@@ -406,9 +554,9 @@ def start_avatar():
             }
         ), 200
 
-    except Exception as e:
-        logger.error(f"Error starting avatar: {e}")
-        return jsonify({"error": str(e)}), 500
+    except Exception:
+        logger.exception("avatar session start failed")
+        return jsonify({"error": "could not start avatar session"}), 500
 
 
 @app.route("/stop-avatar", methods=["POST"])
@@ -418,12 +566,15 @@ def stop_avatar():
     This completely shuts down the avatar to save tokens
     """
     try:
-        data = request.json
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify({"error": "request body must be a JSON object"}), 400
         room_name = data.get("room_name")
         session_id = data.get("session_id")
-
-        if not room_name:
-            return jsonify({"error": "room_name is required"}), 400
+        if not isinstance(room_name, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", room_name):
+            return jsonify({"error": "room_name is invalid"}), 400
+        if session_id is not None and (not isinstance(session_id, str) or len(session_id) > 64):
+            return jsonify({"error": "session_id is invalid"}), 400
 
         if room_name not in active_avatar_sessions:
             return jsonify({"error": "Room not found"}), 404
@@ -437,19 +588,19 @@ def stop_avatar():
         active_avatar_sessions[room_name]["enabled"] = False
         active_avatar_sessions[room_name]["session_id"] = None
 
-        logger.info(f"Avatar session stopped: {session_id} for room: {room_name}")
+        logger.info("avatar session stopped", extra={"session_id": session_id})
 
         # Signal the agent to stop avatar
         try:
             asyncio.run(signal_agent_stop_avatar(room_name, session_id))
-        except Exception as e:
-            logger.warning(f"Could not signal agent: {e}")
+        except Exception:
+            logger.exception("could not signal avatar agent to stop")
 
         return jsonify({"success": True, "message": "Avatar session stopped"}), 200
 
-    except Exception as e:
-        logger.error(f"Error stopping avatar: {e}")
-        return jsonify({"error": str(e)}), 500
+    except Exception:
+        logger.exception("avatar session stop failed")
+        return jsonify({"error": "could not stop avatar session"}), 500
 
 
 async def signal_agent_start_avatar(room_name: str, session_id: str):
@@ -460,7 +611,7 @@ async def signal_agent_start_avatar(room_name: str, session_id: str):
     # Option 1: Use LiveKit Data API to send message to agent
     # Option 2: Use a separate signaling mechanism (Redis, WebSocket, etc.)
 
-    logger.info(f"Signaling agent to START avatar: {session_id} in room: {room_name}")
+    logger.info("signaling avatar agent to start", extra={"session_id": session_id})
 
     # Example: You could publish a data message to the room
     # that your agent listens for
@@ -489,8 +640,8 @@ async def signal_agent_start_avatar(room_name: str, session_id: str):
         )
 
         logger.info("Avatar start signal sent successfully")
-    except Exception as e:
-        logger.error(f"Error sending avatar start signal: {e}")
+    except Exception:
+        logger.exception("avatar start signal failed")
         raise
 
 
@@ -498,7 +649,7 @@ async def signal_agent_stop_avatar(room_name: str, session_id: str):
     """
     Signal the LiveKit agent to stop avatar session
     """
-    logger.info(f"Signaling agent to STOP avatar: {session_id} in room: {room_name}")
+    logger.info("signaling avatar agent to stop", extra={"session_id": session_id})
 
     try:
         from livekit import api
@@ -525,8 +676,8 @@ async def signal_agent_stop_avatar(room_name: str, session_id: str):
         )
 
         logger.info("Avatar stop signal sent successfully")
-    except Exception as e:
-        logger.error(f"Error sending avatar stop signal: {e}")
+    except Exception:
+        logger.exception("avatar stop signal failed")
         raise
 
 
@@ -536,6 +687,8 @@ def get_avatar_status(room_name):
     Get current avatar status for a room
     """
     try:
+        if not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", room_name):
+            return jsonify({"error": "room_name is invalid"}), 400
         if room_name not in active_avatar_sessions:
             return jsonify({"error": "Room not found"}), 404
 
@@ -550,12 +703,17 @@ def get_avatar_status(room_name):
             }
         ), 200
 
-    except Exception as e:
-        logger.error(f"Error getting avatar status: {e}")
-        return jsonify({"error": str(e)}), 500
+    except Exception:
+        logger.exception("avatar status lookup failed")
+        return jsonify({"error": "could not load avatar status"}), 500
 
 
 if __name__ == "__main__":
-    print("Starting Flask server...")
-    print(f"LiveKit URL: {os.getenv('LIVEKIT_URL')}")
-    app.run(host="0.0.0.0", port=5000, debug=True)
+    try:
+        port = int(os.getenv("LLM_PORT", "5000"))
+        if not 1 <= port <= 65535:
+            raise ValueError
+    except ValueError:
+        raise SystemExit("LLM_PORT must be an integer between 1 and 65535")
+    logger.info("starting LLM API", extra={"port": port})
+    app.run(host="0.0.0.0", port=port, debug=False)

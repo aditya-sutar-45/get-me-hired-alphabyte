@@ -7,8 +7,12 @@ The Go API stores uploaded resumes and custom interview PDFs in a private Cloudf
 Set these values as environment variables or in a local `.env` file. `.env` is optional and is excluded from the Docker build context.
 
 ```env
+APP_ENV=development
 PORT=3000
 DB_URL=postgres://USER:PASSWORD@HOST:5432/DATABASE?sslmode=require
+JWT_SECRET=
+COOKIE_SECURE=false
+COOKIE_SAMESITE=lax
 
 R2_ACCOUNT_ID=your-cloudflare-account-id
 R2_BUCKET_NAME=your-private-bucket
@@ -21,7 +25,9 @@ CORS_ALLOWED_ORIGINS=http://localhost:5173
 
 `DB_URL` query parameters are preserved. Set `DB_SSLMODE` and/or `DB_SSLROOTCERT` to override those individual parameters when needed. `CORS_ALLOWED_ORIGINS` accepts a comma-separated list. The defaults are suitable only for local development.
 
-`LLM_SERVER_URL` should be the reachable base URL for the Python service. The local default is `http://localhost:5000`.
+For local development, an unset `JWT_SECRET` is replaced with a random, process-local key, so logins expire when the backend restarts. For AWS, set `APP_ENV=production`, provide a stable random `JWT_SECRET` with at least 32 bytes, and set `COOKIE_SECURE=true`. Use `COOKIE_SAMESITE=none` when the browser frontend and API are on different sites; `none` requires secure cookies and HTTPS. Set `CORS_ALLOWED_ORIGINS` to the exact HTTPS frontend origin(s). The API refuses to start in production if these security settings are missing or invalid. Do not use the development defaults in AWS.
+
+`LLM_SERVER_URL` should be the reachable base URL for the Python service. The local default is `http://localhost:5000`; it is required in production so the API cannot silently call its own container.
 
 ## Cloudflare R2
 

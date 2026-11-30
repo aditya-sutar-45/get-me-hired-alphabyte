@@ -108,7 +108,7 @@ SET
   hints_used = $5,
   submitted_code = $6,
   updated_at = NOW()
-WHERE id = $1
+WHERE id = $1 AND user_id = $7
 RETURNING id, status, created_at, updated_at, user_id, job_id, transcript, user_feedbacks, hints_used, submitted_code
 `
 
@@ -119,6 +119,7 @@ type UpdateInterviewSessionParams struct {
 	UserFeedbacks pqtype.NullRawMessage
 	HintsUsed     pqtype.NullRawMessage
 	SubmittedCode pqtype.NullRawMessage
+	UserID        uuid.UUID
 }
 
 func (q *Queries) UpdateInterviewSession(ctx context.Context, arg UpdateInterviewSessionParams) (InterviewSession, error) {
@@ -129,6 +130,7 @@ func (q *Queries) UpdateInterviewSession(ctx context.Context, arg UpdateIntervie
 		arg.UserFeedbacks,
 		arg.HintsUsed,
 		arg.SubmittedCode,
+		arg.UserID,
 	)
 	var i InterviewSession
 	err := row.Scan(

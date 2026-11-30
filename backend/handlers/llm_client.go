@@ -28,7 +28,7 @@ func llmServerURL() string {
 func postLLM(ctx context.Context, endpoint string, payload any) ([]byte, error) {
 	baseURL := llmServerURL()
 	parsed, err := url.Parse(baseURL)
-	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
 		return nil, fmt.Errorf("invalid LLM_SERVER_URL")
 	}
 
@@ -56,7 +56,7 @@ func postLLM(ctx context.Context, endpoint string, payload any) ([]byte, error) 
 		return nil, fmt.Errorf("LLM response exceeds the 1 MiB limit")
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return nil, fmt.Errorf("LLM service returned %s: %s", response.Status, strings.TrimSpace(string(responseBody)))
+		return nil, fmt.Errorf("LLM service returned %s", response.Status)
 	}
 	return responseBody, nil
 }

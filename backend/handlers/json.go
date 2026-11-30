@@ -2,31 +2,30 @@ package handlers
 
 import (
 	"encoding/json"
-	"log"
+	"log/slog"
 	"net/http"
 )
 
 func respondWithJSON(w http.ResponseWriter, code int, payload any) {
 	dat, err := json.Marshal(payload)
 	if err != nil {
-		log.Printf("failed to marshal json response: %v\n", payload)
-		w.WriteHeader(500)
+		slog.Error("failed to marshal JSON response", "error", err)
+		w.WriteHeader(http.StatusInternalServerError)
 		return
 	}
 
-	w.Header().Add("Content-Type", "application/json")
+	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
 	_, err = w.Write(dat)
 	if err != nil {
-		log.Printf("failed to write: %v\n", err)
-		w.WriteHeader(500)
+		slog.Debug("failed to write response", "error", err)
 		return
 	}
 }
 
 func RespondWithErr(w http.ResponseWriter, code int, msg string) {
 	if code > 499 {
-		log.Println("responding with 500 level error:", msg)
+		slog.Error("request failed", "status", code)
 	}
 
 	type errResponse struct {

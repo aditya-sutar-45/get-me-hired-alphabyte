@@ -23,7 +23,7 @@ import { BACKEND_BASE_URL } from "../constants";
 
 function ProfilePage() {
   const { username } = useParams();
-  const { user } = useAuth();
+  const { user, loading: authLoading } = useAuth();
 
   const { data, isLoading, error } = useQuery({
     queryKey: ["profiles", username],
@@ -50,9 +50,9 @@ function ProfilePage() {
       }
     };
 
-    if (user.role === "company") return;
+    if (!user || user.role === "company") return;
     fetchSessions();
-  }, []);
+  }, [user]);
 
   const totalSessions = sessionData.length;
   const totalQuestions = sessionData.reduce(
@@ -79,7 +79,7 @@ function ProfilePage() {
     0
   );
 
-  if (isLoading)
+  if (authLoading || isLoading)
     return (
       <div className="min-h-screen flex items-center justify-center text-lg font-semibold">
         Loading profile...
@@ -115,7 +115,7 @@ function ProfilePage() {
           </div>
         </div>
 
-        {user.role !== "company" && (
+        {user?.role !== "company" && (
           <>
             < div className="grid grid-cols-1 md:grid-cols-4 gap-6">
               <Card icon={<BarChart3 />} label="Total Interviews" value={totalSessions} />

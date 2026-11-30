@@ -5,7 +5,9 @@ const AuthContext = createContext();
 
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
-  const [loading, setLoading] = useState(false);
+  // The stored session is checked after mount; begin in a loading state so
+  // routes do not treat the initial null user as a logged-out result.
+  const [loading, setLoading] = useState(true);
   const [authError, setAuthError] = useState("");
 
   const BASE_URL = BACKEND_BASE_URL

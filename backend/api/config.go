@@ -3,6 +3,8 @@ package api
 
 import (
 	"context"
+	"database/sql"
+	"net/http"
 	"time"
 
 	"github.com/TheSushantKumbhar/get_me_hired/backend/internal/database"
@@ -15,6 +17,10 @@ type ObjectStorage interface {
 }
 
 type APIConfig struct {
-	DB      *database.Queries
-	Storage ObjectStorage
+	DB             *database.Queries
+	DBConn         *sql.DB
+	Storage        ObjectStorage
+	JWTSecret      []byte
+	CookieSecure   bool
+	CookieSameSite http.SameSite
 }

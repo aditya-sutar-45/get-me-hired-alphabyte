@@ -1,8 +1,10 @@
 package handlers
 
 import (
+	"database/sql"
 	"encoding/json"
-	"log"
+	"errors"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -15,7 +17,8 @@ import (
 func (h Handler) HandlerGetJobs(w http.ResponseWriter, r *http.Request) {
 	jobs, err := h.DB.GetJobs(r.Context())
 	if err != nil {
-		RespondWithErr(w, http.StatusNotFound, "jobs not found")
+		slog.Error("failed to load jobs", "error", err)
+		RespondWithErr(w, http.StatusInternalServerError, "could not load jobs")
 		return
 	}
 
@@ -23,20 +26,13 @@ func (h Handler) HandlerGetJobs(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h Handler) HandlerCreateJob(w http.ResponseWriter, r *http.Request, user database.User) {
-	type Parameters struct {
-		CompanyName     string   `json:"company_name"`
-		Title           string   `json:"title"`
-		Description     string   `json:"description"`
-		CustomInterview bool     `json:"custom_interview"`
-		Languages       []string `json:"languages"`
-	}
-
 	form, err := readMultipartForm(w, r)
 	if err != nil {
+		slog.Warn("rejected invalid multipart job request", "error", err)
 		RespondWithErr(w, http.StatusBadRequest, "failed to parse form")
 		return
 	}
-	params := Parameters{}
+	params := createJobParameters{}
 
 	jsonStr := form.Fields["params"]
 	if jsonStr == "" {
@@ -49,13 +45,32 @@ func (h Handler) HandlerCreateJob(w http.ResponseWriter, r *http.Request, user d
 		RespondWithErr(w, http.StatusBadRequest, "could not decode json")
 		return
 	}
+	if err := params.validate(); err != nil {
+		RespondWithErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	companyProfile, err := h.DB.GetCompanyProfileByID(r.Context(), user.ID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			RespondWithErr(w, http.StatusForbidden, "company profile is required to create jobs")
+			return
+		}
+		slog.Error("company profile lookup before job creation failed", "user_id", user.ID, "error", err)
+		RespondWithErr(w, http.StatusInternalServerError, "could not load company profile")
+		return
+	}
+	params.CompanyName = companyProfile.CompanyName
 	jobID := uuid.New()
 	kbKey := ""
 
 	if params.CustomInterview {
 		kb, ok := form.Files["knowledge_base"]
-		if !ok || len(kb.Data) == 0 {
-			RespondWithErr(w, http.StatusBadRequest, "invalid file")
+		if !ok {
+			RespondWithErr(w, http.StatusBadRequest, "knowledge_base PDF is required")
+			return
+		}
+		if err := validatePDFUpload(kb, "knowledge_base"); err != nil {
+			RespondWithErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
 		if h.Storage == nil {
@@ -63,25 +78,22 @@ func (h Handler) HandlerCreateJob(w http.ResponseWriter, r *http.Request, user d
 			return
 		}
 		kbKey = "knowledge-bases/" + jobID.String() + ".pdf"
-		contentType := kb.ContentType
-		if contentType == "" {
-			contentType = "application/pdf"
-		}
-		if err := h.Storage.Put(r.Context(), kbKey, contentType, kb.Data); err != nil {
-			log.Printf("failed to upload knowledge base to R2: %v", err)
+		if err := h.Storage.Put(r.Context(), kbKey, "application/pdf", kb.Data); err != nil {
+			slog.Error("failed to upload knowledge base to R2", "error", err)
 			deleteUncommittedObject(h, kbKey)
 			RespondWithErr(w, http.StatusInternalServerError, "failed to store knowledge base")
 			return
 		}
 		kbURL, err := h.Storage.PresignGet(r.Context(), kbKey, signedURLLifetime)
 		if err != nil {
-			log.Printf("failed to sign R2 knowledge base URL: %v", err)
+			slog.Error("failed to sign R2 knowledge base URL", "error", err)
 			deleteUncommittedObject(h, kbKey)
 			RespondWithErr(w, http.StatusInternalServerError, "something went wrong ingesting")
 			return
 		}
 		err = ingestKnowledgeBase(r.Context(), kbURL, jobID.String())
 		if err != nil {
+			slog.Error("LLM knowledge-base ingestion failed", "job_id", jobID, "error", err)
 			deleteUncommittedObject(h, kbKey)
 			RespondWithErr(w, http.StatusInternalServerError, "something went wrong ingesting")
 			return
@@ -100,6 +112,7 @@ func (h Handler) HandlerCreateJob(w http.ResponseWriter, r *http.Request, user d
 		CreatedBy:       user.ID,
 	})
 	if err != nil {
+		slog.Error("job record creation failed", "job_id", jobID, "error", err)
 		if kbKey != "" {
 			deleteUncommittedObject(h, kbKey)
 		}
@@ -120,7 +133,12 @@ func (h Handler) HandlerGetJobByID(w http.ResponseWriter, r *http.Request) {
 
 	job, err := h.DB.GetJobByID(r.Context(), jobID)
 	if err != nil {
-		RespondWithErr(w, http.StatusNotFound, "job not found")
+		if errors.Is(err, sql.ErrNoRows) {
+			RespondWithErr(w, http.StatusNotFound, "job not found")
+			return
+		}
+		slog.Error("job lookup failed", "job_id", jobID, "error", err)
+		RespondWithErr(w, http.StatusInternalServerError, "could not load job")
 		return
 	}
 
@@ -130,7 +148,8 @@ func (h Handler) HandlerGetJobByID(w http.ResponseWriter, r *http.Request) {
 func (h Handler) HandlerGetJobsByCompany(w http.ResponseWriter, r *http.Request, user database.User) {
 	jobs, err := h.DB.GetJobsByCompany(r.Context(), user.ID)
 	if err != nil {
-		RespondWithErr(w, http.StatusNotFound, "jobs not found")
+		slog.Error("failed to load company jobs", "user_id", user.ID, "error", err)
+		RespondWithErr(w, http.StatusInternalServerError, "could not load jobs")
 		return
 	}
 
@@ -141,23 +160,29 @@ func (h Handler) HandlerDeleteJobByID(w http.ResponseWriter, r *http.Request, u 
 	id := chi.URLParam(r, "id")
 	jobID, err := uuid.Parse(id)
 	if err != nil {
-		RespondWithErr(w, http.StatusInternalServerError, "error parsing uuid")
+		RespondWithErr(w, http.StatusBadRequest, "invalid job id")
 		return
 	}
 
 	job, err := h.DB.GetJobByID(r.Context(), jobID)
 	if err != nil {
-		RespondWithErr(w, http.StatusNotFound, "job not found")
+		if errors.Is(err, sql.ErrNoRows) {
+			RespondWithErr(w, http.StatusNotFound, "job not found")
+			return
+		}
+		slog.Error("job lookup before deletion failed", "job_id", jobID, "error", err)
+		RespondWithErr(w, http.StatusInternalServerError, "could not load job")
 		return
 	}
 
 	if job.CreatedBy != u.ID {
-		RespondWithErr(w, http.StatusUnauthorized, "unauthorized")
+		RespondWithErr(w, http.StatusForbidden, "forbidden")
 		return
 	}
 
 	err = h.DB.DeleteJobByID(r.Context(), jobID)
 	if err != nil {
+		slog.Error("job deletion failed", "job_id", jobID, "error", err)
 		RespondWithErr(w, http.StatusInternalServerError, "error deleting the job")
 		return
 	}
