@@ -7,6 +7,7 @@ from langchain_pinecone import PineconeVectorStore
 from llm.embeddings import get_embeddings
 from pinecone import Pinecone
 from langgraph.graph import START, StateGraph
+from langgraph.config import get_stream_writer
 from langgraph.graph.message import add_messages
 from langchain_core.messages import BaseMessage, AIMessage, HumanMessage, SystemMessage
 from llm.context_store import context_store
@@ -72,9 +73,9 @@ def generate(state: State, system_message: SystemMessage):
     messages = state.get("messages", [])
 
     if not messages:
-        return {
-            "messages": [AIMessage(content="Hello! I'm ready to start the interview.")]
-        }
+        greeting = "Hello! I'm ready to start the interview."
+        get_stream_writer()({"content": greeting})
+        return {"messages": [AIMessage(content=greeting)]}
 
     MAX_HISTORY = 10
     MAX_STATE_MESSAGES = 50
@@ -86,6 +87,7 @@ def generate(state: State, system_message: SystemMessage):
 
     question = cast(str, response.content)
     context_store.last_question = question
+    get_stream_writer()({"content": question})
 
     if len(state["messages"]) > MAX_STATE_MESSAGES:
         state["messages"] = state["messages"][-MAX_STATE_MESSAGES:]

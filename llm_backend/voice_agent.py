@@ -242,6 +242,7 @@ async def entrypoint(ctx: JobContext):
                 custom_interview=custom_interview,
                 namespace=namespace,
             ),
+            stream_mode="custom",
         ),
         tts=deepgram.TTS(
             model="aura-asteria-en",

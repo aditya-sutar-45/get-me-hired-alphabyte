@@ -1,5 +1,8 @@
 from glob import glob
+from hashlib import sha256
 import os
+import re
+import time
 from dotenv import load_dotenv
 from langchain_community.document_loaders import TextLoader
 from langchain_text_splitters import MarkdownHeaderTextSplitter
@@ -10,11 +13,15 @@ load_dotenv()
 
 all_docs = []
 headers_to_split = [("##", "question")]
-md_paths = glob("../llm/data/mrkdown/PYTHON.md")
+# md_paths = glob("../llm/data/mrkdown/PYTHON.md")
 
+
+md_paths = glob("../llm/data/mrkdown/*.md")
 embeddings = get_embeddings()
 
-BATCH_SIZE = 69
+BATCH_SIZE = 5
+DELAY_SECONDS = 120
+MAX_RATE_LIMIT_RETRIES = 3
 
 print("loading markdown files")
 for markdown_path in md_paths:
@@ -42,11 +49,50 @@ for markdown_path in md_paths:
 print("markdown files loaded!")
 print(f"Total docs: {len(all_docs)}")
 
+def ingest_batch(batch, start):
+    end = start + len(batch)
+    batch_ids = [
+        sha256(
+            f"{doc.metadata.get('source', '')}|{doc.page_content}".encode("utf-8")
+        ).hexdigest()
+        for doc in batch
+    ]
+
+    for attempt in range(MAX_RATE_LIMIT_RETRIES + 1):
+        try:
+            PineconeVectorStore.from_documents(
+                batch,
+                embeddings,
+                ids=batch_ids,
+                index_name=os.environ["INDEX_NAME"],
+            )
+            print(f"Finished documents {start + 1} to {end}.")
+            return
+        except Exception as error:
+            message = str(error)
+            is_rate_limit = "RESOURCE_EXHAUSTED" in message or "429" in message
+            if not is_rate_limit or attempt == MAX_RATE_LIMIT_RETRIES:
+                raise
+
+            retry_match = re.search(r"retry in ([0-9.]+)s", message, re.IGNORECASE)
+            server_wait = float(retry_match.group(1)) if retry_match else 0
+            wait_seconds = max(DELAY_SECONDS, int(server_wait + 30))
+            print(
+                f"Rate limit for documents {start + 1}-{end}. "
+                f"Waiting {wait_seconds} seconds before retry "
+                f"{attempt + 1}/{MAX_RATE_LIMIT_RETRIES}..."
+            )
+            time.sleep(wait_seconds)
+
+
 for i in range(0, len(all_docs), BATCH_SIZE):
     batch = all_docs[i : i + BATCH_SIZE]
-    print(f"Ingesting batch {i} to {i + len(batch)}...")
-    PineconeVectorStore.from_documents(
-        batch, embeddings, index_name=os.environ["INDEX_NAME"]
-    )
+    end = i + len(batch)
+    print(f"Ingesting documents {i + 1} to {end}...")
+    ingest_batch(batch, i)
 
-print("finished ingesting all documents!")
+    if end < len(all_docs):
+        print(f"Waiting {DELAY_SECONDS} seconds before the next batch...")
+        time.sleep(DELAY_SECONDS)
+
+print("Finished ingesting all documents!")

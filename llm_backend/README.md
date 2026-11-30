@@ -47,7 +47,7 @@ GROQ_MODEL=openai/gpt-oss-20b
 ```
 INDEX_NAME=
 PINECONE_API_KEY=
-VOYAGE_API_KEY=
+GOOGLE_API_KEY=
 ```
 
 ## Create Virtual Environment
