@@ -97,7 +97,9 @@ def create_room_with_metadata():
         participant_name = data.get("participant", "user")
         job_data = data.get("jobData", {})
         resume_data = data.get("resumeData", "")
-        enable_avatar = data.get("enableAvatar", True)  # ← NEW: Default True for backward compatibility
+        enable_avatar = data.get(
+            "enableAvatar", True
+        )  # ← NEW: Default True for backward compatibility
 
         # Create unique room name
         room_name = f"interview-{participant_name}-{int(time.time())}"
@@ -271,13 +273,13 @@ def parse_resume():
 
         text = get_text_from_resume(path=path)
         if not text:
-            return jsonify({"error", "failed to extract text from resume"}), 500
+            return jsonify({"error": "failed to extract text from resume"}), 500
 
         parsed_resume = parse_resume_from_text(text=text)
         if not parsed_resume:
             return jsonify({"error": "LLM parsing failed"}), 500
 
-        return parsed_resume, 200, {"Content-Type:": "text/markdown; charset=uft-8"}
+        return parsed_resume, 200, {"Content-Type": "text/markdown; charset=utf-8"}
     except Exception as e:
         print(f"internal server error: {e}")
         return jsonify({"error": f"Internal server error\n {e}"}), 500
@@ -352,37 +354,40 @@ def start_avatar():
     try:
         data = request.json
         room_name = data.get("room_name")
-        
+
         if not room_name:
             return jsonify({"error": "room_name is required"}), 400
-        
+
         if room_name not in active_avatar_sessions:
             return jsonify({"error": "Room not found"}), 404
-        
+
         session_info = active_avatar_sessions[room_name]
-        
+
         if session_info["enabled"] and session_info["session_id"]:
-            return jsonify({
-                "message": "Avatar already running",
-                "session_id": session_info["session_id"]
-            }), 200
-        
+            return jsonify(
+                {
+                    "message": "Avatar already running",
+                    "session_id": session_info["session_id"],
+                }
+            ), 200
+
         # Generate session ID
         import uuid
+
         session_id = f"avatar-{uuid.uuid4().hex[:12]}"
-        
+
         # Update session info
         active_avatar_sessions[room_name]["enabled"] = True
         active_avatar_sessions[room_name]["session_id"] = session_id
-        
+
         logger.info(f"Avatar session started: {session_id} for room: {room_name}")
-        
+
         # Here you would signal the LiveKit agent to start the avatar
         # This could be done via:
         # 1. Publishing a data message to the room
         # 2. Using LiveKit API to send a signal
         # 3. Using a separate message queue/webhook
-        
+
         # Example using LiveKit API to send data message:
         # (You'll need to implement this based on your agent architecture)
         try:
@@ -390,13 +395,15 @@ def start_avatar():
             asyncio.run(signal_agent_start_avatar(room_name, session_id))
         except Exception as e:
             logger.warning(f"Could not signal agent: {e}")
-        
-        return jsonify({
-            "success": True,
-            "session_id": session_id,
-            "message": "Avatar session started"
-        }), 200
-        
+
+        return jsonify(
+            {
+                "success": True,
+                "session_id": session_id,
+                "message": "Avatar session started",
+            }
+        ), 200
+
     except Exception as e:
         logger.error(f"Error starting avatar: {e}")
         return jsonify({"error": str(e)}), 500
@@ -412,35 +419,32 @@ def stop_avatar():
         data = request.json
         room_name = data.get("room_name")
         session_id = data.get("session_id")
-        
+
         if not room_name:
             return jsonify({"error": "room_name is required"}), 400
-        
+
         if room_name not in active_avatar_sessions:
             return jsonify({"error": "Room not found"}), 404
-        
+
         session_info = active_avatar_sessions[room_name]
-        
+
         if not session_info["enabled"]:
             return jsonify({"message": "Avatar already stopped"}), 200
-        
+
         # Update session info
         active_avatar_sessions[room_name]["enabled"] = False
         active_avatar_sessions[room_name]["session_id"] = None
-        
+
         logger.info(f"Avatar session stopped: {session_id} for room: {room_name}")
-        
+
         # Signal the agent to stop avatar
         try:
             asyncio.run(signal_agent_stop_avatar(room_name, session_id))
         except Exception as e:
             logger.warning(f"Could not signal agent: {e}")
-        
-        return jsonify({
-            "success": True,
-            "message": "Avatar session stopped"
-        }), 200
-        
+
+        return jsonify({"success": True, "message": "Avatar session stopped"}), 200
+
     except Exception as e:
         logger.error(f"Error stopping avatar: {e}")
         return jsonify({"error": str(e)}), 500
@@ -453,33 +457,35 @@ async def signal_agent_start_avatar(room_name: str, session_id: str):
     # Implementation depends on your agent architecture
     # Option 1: Use LiveKit Data API to send message to agent
     # Option 2: Use a separate signaling mechanism (Redis, WebSocket, etc.)
-    
+
     logger.info(f"Signaling agent to START avatar: {session_id} in room: {room_name}")
-    
+
     # Example: You could publish a data message to the room
     # that your agent listens for
     try:
         from livekit import api
-        
+
         lk_api = api.LiveKitAPI(
             url=os.getenv("LIVEKIT_URL"),
             api_key=os.getenv("LIVEKIT_API_KEY"),
             api_secret=os.getenv("LIVEKIT_API_SECRET"),
         )
-        
+
         # Send data to room (agent should listen for this)
         await lk_api.room.send_data(
             api.SendDataRequest(
                 room=room_name,
-                data=json.dumps({
-                    "type": "avatar_control",
-                    "action": "start",
-                    "session_id": session_id
-                }).encode(),
-                topic="avatar_control"
+                data=json.dumps(
+                    {
+                        "type": "avatar_control",
+                        "action": "start",
+                        "session_id": session_id,
+                    }
+                ).encode(),
+                topic="avatar_control",
             )
         )
-        
+
         logger.info("Avatar start signal sent successfully")
     except Exception as e:
         logger.error(f"Error sending avatar start signal: {e}")
@@ -491,29 +497,31 @@ async def signal_agent_stop_avatar(room_name: str, session_id: str):
     Signal the LiveKit agent to stop avatar session
     """
     logger.info(f"Signaling agent to STOP avatar: {session_id} in room: {room_name}")
-    
+
     try:
         from livekit import api
-        
+
         lk_api = api.LiveKitAPI(
             url=os.getenv("LIVEKIT_URL"),
             api_key=os.getenv("LIVEKIT_API_KEY"),
             api_secret=os.getenv("LIVEKIT_API_SECRET"),
         )
-        
+
         # Send data to room
         await lk_api.room.send_data(
             api.SendDataRequest(
                 room=room_name,
-                data=json.dumps({
-                    "type": "avatar_control",
-                    "action": "stop",
-                    "session_id": session_id
-                }).encode(),
-                topic="avatar_control"
+                data=json.dumps(
+                    {
+                        "type": "avatar_control",
+                        "action": "stop",
+                        "session_id": session_id,
+                    }
+                ).encode(),
+                topic="avatar_control",
             )
         )
-        
+
         logger.info("Avatar stop signal sent successfully")
     except Exception as e:
         logger.error(f"Error sending avatar stop signal: {e}")
@@ -528,16 +536,18 @@ def get_avatar_status(room_name):
     try:
         if room_name not in active_avatar_sessions:
             return jsonify({"error": "Room not found"}), 404
-        
+
         session_info = active_avatar_sessions[room_name]
-        
-        return jsonify({
-            "room_name": room_name,
-            "enabled": session_info["enabled"],
-            "session_id": session_info["session_id"],
-            "participant": session_info["participant"]
-        }), 200
-        
+
+        return jsonify(
+            {
+                "room_name": room_name,
+                "enabled": session_info["enabled"],
+                "session_id": session_info["session_id"],
+                "participant": session_info["participant"],
+            }
+        ), 200
+
     except Exception as e:
         logger.error(f"Error getting avatar status: {e}")
         return jsonify({"error": str(e)}), 500

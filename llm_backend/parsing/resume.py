@@ -44,7 +44,7 @@ def parse_resume_from_text(text: str) -> str:
     try:
         client = genai.Client()
         response = client.models.generate_content(
-            model="gemini-2.5-flash",
+            model="gemini-3.8-flash",
             config=types.GenerateContentConfig(
                 temperature=0.1,
                 system_instruction=resume_system_instructions,

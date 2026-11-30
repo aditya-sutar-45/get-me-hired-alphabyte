@@ -37,14 +37,18 @@ DB_URL=YOUR_POSTGRESQL_URL
 LOCAL_STORE_PATH=path/to/your/local/store
 ```
 
-### To run the backend
+### Build and run the backend
 
 ```bash
-go run main.go
+make build
+make run
 ```
 
-### Build and run
+The server entry point is `cmd/server`. `make build` writes the binary to `bin/server`; `make run` builds it and starts it.
+
+You can also build and run manually:
 
 ```bash
-go build && ./backend
+go build -o bin/server ./cmd/server
+./bin/server
 ```

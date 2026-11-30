@@ -40,25 +40,33 @@ func HandlerRegisterUser(w http.ResponseWriter, r *http.Request, h Handler) {
 		return
 	}
 
-	tempPath := fmt.Sprintf("../store/user/resume/resume_%s.pdf", username)
-	dst, err := os.Create(tempPath)
-	if err != nil {
+	tempPath := filepath.Join("store", "user", "resume", fmt.Sprintf("resume_%s.pdf", uuid.NewString()))
+	if err := os.MkdirAll(filepath.Dir(tempPath), 0o755); err != nil {
+		log.Printf("failed to create resume directory: %v", err)
 		RespondWithErr(w, http.StatusInternalServerError, "something went wrong creating the path!")
 		return
 	}
-	defer func() {
-		err := dst.Close()
-		if err != nil {
-			panic(err)
-		}
-	}()
+
+	dst, err := os.Create(tempPath)
+	if err != nil {
+		log.Printf("failed to create resume file: %v", err)
+		RespondWithErr(w, http.StatusInternalServerError, "something went wrong creating the path!")
+		return
+	}
 	_, err = io.Copy(dst, resumeFile)
 	if err != nil {
+		_ = dst.Close()
+		log.Printf("failed to copy resume: %v", err)
 		RespondWithErr(w, http.StatusInternalServerError, "something went wrong copying the resume!")
 		return
 	}
+	if err := dst.Close(); err != nil {
+		log.Printf("failed to close resume file: %v", err)
+		RespondWithErr(w, http.StatusInternalServerError, "something went wrong saving the resume!")
+		return
+	}
 
-	resumeURL, err := filepath.Abs(fmt.Sprintf("../store/user/resume/resume_%s", username))
+	resumeURL, err := filepath.Abs(tempPath)
 	if err != nil {
 		fmt.Printf("error getting absolute path: %v", err)
 		RespondWithErr(w, http.StatusInternalServerError, "failed to get absolute path: ")

@@ -42,6 +42,7 @@ func main() {
 	if err != nil {
 		log.Fatalln("error opening db!")
 	}
+	log.Println("connected to database")
 
 	DB := database.New(db)
 	apiCfg := api.APIConfig{

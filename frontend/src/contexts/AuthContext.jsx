@@ -59,15 +59,18 @@ export function AuthProvider({ children }) {
       const data = await res.json();
 
       if (!res.ok) {
-        setAuthError("failed to register");
+        const message = data.error || "failed to register";
+        setAuthError(message);
+        throw new Error(message);
       } else {
         await login(username, password);
       }
 
       return data;
     } catch (err) {
-      setAuthError("something went wrong");
+      setAuthError(err.message || "something went wrong");
       console.error(err);
+      throw err;
     } finally {
       setLoading(false);
     }
@@ -95,15 +98,18 @@ export function AuthProvider({ children }) {
       const data = await res.json();
 
       if (!res.ok) {
-        setAuthError("failed to register");
+        const message = data.error || "failed to register";
+        setAuthError(message);
+        throw new Error(message);
       } else {
         alert("registered as a company")
       }
 
       return data;
     } catch (err) {
-      setAuthError("something went wrong");
+      setAuthError(err.message || "something went wrong");
       console.error(err);
+      throw err;
     } finally {
       setLoading(false);
     }
