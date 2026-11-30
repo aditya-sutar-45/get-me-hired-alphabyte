@@ -10,10 +10,12 @@ pypdf
 langgraph
 langchain
 langchain-core
+langchain-text-splitters
 langchain-community
 langchain-google-genai
 langchain-pinecone
 langchain-ollama
+langchain-voyageai
 pinecone
 
 Flask

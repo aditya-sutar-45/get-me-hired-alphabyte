@@ -2,8 +2,8 @@ import json
 import os
 import re
 from dotenv import load_dotenv
-from langchain_ollama import OllamaEmbeddings
 from langchain_pinecone import PineconeVectorStore
+from llm.embeddings import get_embeddings
 
 from google import genai
 from google.genai import types
@@ -61,7 +61,7 @@ def generate_pairs(cleaned_transcript):
 
 
 def retrieve_context(qa_pairs):
-    embeddings = OllamaEmbeddings(model="mxbai-embed-large")
+    embeddings = get_embeddings()
     vector_store = PineconeVectorStore(
         index_name=os.environ["INDEX_NAME"], embedding=embeddings
     )

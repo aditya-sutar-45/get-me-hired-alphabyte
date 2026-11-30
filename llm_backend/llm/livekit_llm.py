@@ -2,8 +2,9 @@ import os
 from typing import Annotated, List, TypedDict, cast
 from dotenv import load_dotenv
 from langchain_core.documents import Document
-from langchain_ollama import OllamaEmbeddings, ChatOllama
+from langchain_ollama import ChatOllama
 from langchain_pinecone import PineconeVectorStore
+from llm.embeddings import get_embeddings
 from pinecone import Pinecone
 from langgraph.graph import START, StateGraph
 from langgraph.graph.message import add_messages
@@ -19,7 +20,7 @@ llm = ChatOllama(
     model=os.environ["OLLAMA_MODEL_NAME"],
     temperature=0.1,
 )
-embeddings = OllamaEmbeddings(model="mxbai-embed-large")
+embeddings = get_embeddings()
 pc = Pinecone(api_key=os.environ["PINECONE_API_KEY"])
 index = pc.Index(os.environ["INDEX_NAME"])
 vector_store = PineconeVectorStore(embedding=embeddings, index=index)

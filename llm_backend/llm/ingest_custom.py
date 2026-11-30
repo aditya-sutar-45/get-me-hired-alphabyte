@@ -1,18 +1,17 @@
 import os
 from langchain_community.document_loaders import PyPDFLoader
 from langchain_core import embeddings
-from langchain_ollama import OllamaEmbeddings
 from langchain_pinecone import PineconeVectorStore
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from pinecone import Pinecone
+from llm.embeddings import get_embeddings
 
-embeddings = OllamaEmbeddings(model="mxbai-embed-large")
+embeddings = get_embeddings()
 pc = Pinecone(api_key=os.environ["PINECONE_API_KEY"])
 index = pc.Index(os.environ["INDEX_NAME"])
 
 
 def ingest_kb(path: str, job_id: str):
-    embeddings = OllamaEmbeddings(model="mxbai-embed-large")
     loader = PyPDFLoader(path)
     documents = loader.load()
 
@@ -30,7 +29,6 @@ def ingest_kb(path: str, job_id: str):
 
 
 def fetch_default_docs(kb_id):
-    embeddings = OllamaEmbeddings(model="mxbai-embed-large")
     vector_store = PineconeVectorStore(
         embedding=embeddings, index=index, namespace=kb_id
     )
@@ -41,7 +39,6 @@ def fetch_default_docs(kb_id):
 
 
 def search_kb(kb_id, search):
-    embeddings = OllamaEmbeddings(model="mxbai-embed-large")
     vector_store = PineconeVectorStore(
         embedding=embeddings, index=index, namespace=kb_id
     )

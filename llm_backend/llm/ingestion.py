@@ -2,9 +2,9 @@ from glob import glob
 import os
 from dotenv import load_dotenv
 from langchain_community.document_loaders import TextLoader
-from langchain.text_splitter import MarkdownHeaderTextSplitter
-from langchain_ollama import OllamaEmbeddings
+from langchain_text_splitters import MarkdownHeaderTextSplitter
 from langchain_pinecone import PineconeVectorStore
+from llm.embeddings import get_embeddings
 
 load_dotenv()
 
@@ -12,7 +12,7 @@ all_docs = []
 headers_to_split = [("##", "question")]
 md_paths = glob("../llm/data/mrkdown/PYTHON.md")
 
-embeddings = OllamaEmbeddings(model="mxbai-embed-large")
+embeddings = get_embeddings()
 
 BATCH_SIZE = 69
 

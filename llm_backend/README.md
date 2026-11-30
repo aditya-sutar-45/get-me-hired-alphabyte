@@ -44,6 +44,7 @@ GOOGLE_API_KEY=
 ```
 INDEX_NAME=
 PINECONE_API_KEY=
+VOYAGE_API_KEY=
 ```
 
 ## Create Virtual Environment
