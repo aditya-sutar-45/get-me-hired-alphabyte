@@ -8,7 +8,7 @@ import time
 import json
 from dotenv import load_dotenv
 
-from google import genai
+from groq import Groq
 import lizard
 from pypdf.generic import TreeObject
 
@@ -158,7 +158,7 @@ def create_room_with_metadata():
 
 @app.route("/analyze", methods=["POST"])
 def analyze_code():
-    """Code analysis endpoint with Lizard + Gemini AI"""
+    """Code analysis endpoint with Lizard + Groq AI"""
     try:
         data = request.json
         code = data.get("code", "")
@@ -201,7 +201,7 @@ def analyze_code():
                 }
             ]
 
-        # Format complexity data for Gemini prompt
+        # Format complexity data for Groq prompt
         complexity_summary = "\n".join(
             [
                 f"- Function: {m['function_name']}\n"
@@ -243,17 +243,19 @@ Instructions:
 - Use HTML tags exactly as shown for headings and list structure.
 """
 
-        # Call Gemini API with enhanced prompt
-        client = genai.Client()
-        response = client.models.generate_content(
-            model="gemini-2.5-flash", contents=prompt
+        # Call Groq API with enhanced prompt
+        client = Groq()
+        response = client.chat.completions.create(
+            model=os.getenv("GROQ_MODEL", "openai/gpt-oss-20b"),
+            reasoning_format="hidden",
+            messages=[{"role": "user", "content": prompt}],
         )
 
         return jsonify(
             {
                 "status": "success",
                 "complexity_metrics": complexity_metrics,
-                "ai_analysis": response.text,
+                "ai_analysis": response.choices[0].message.content or "",
             }
         ), 200
 

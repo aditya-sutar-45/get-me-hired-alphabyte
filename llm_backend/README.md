@@ -18,10 +18,12 @@ LIVEKIT_API_SECRET=
 DEEPGRAM_API_KEY=
 ```
 
-### Add google gemini API key
+### Add Groq API key
 
 ```
-GOOGLE_API_KEY =
+GROQ_API_KEY=
+GROQ_MODEL=openai/gpt-oss-20b
+GROQ_VOICE_MODEL=llama-3.3-70b-versatile
 ```
 
 ### Visit beyond presence website and add API keys
@@ -33,10 +35,11 @@ BEY_AVATAR_ID=694c83e2-8895-4a98-bd16-56332ca3f449
 
 ## Create another .env file in llm folder
 
-### Add google API key here
+### Add Groq API key here
 
 ```
-GOOGLE_API_KEY=
+GROQ_API_KEY=
+GROQ_MODEL=openai/gpt-oss-20b
 ```
 
 ### Add Pinecone API keys and index name here
@@ -49,9 +52,9 @@ VOYAGE_API_KEY=
 
 ## Create Virtual Environment
 
-```
-python -m venv venv
-venv/scripts/activate.ps1
+```bash
+uv venv --python 3.13 venv
+source venv/bin/activate
 ```
 
 ## Install Dependencies
@@ -75,4 +78,3 @@ Open a new terminal, activate the virtual environment again, then run:
 ```bash
 python voice_agent.py dev
 ```
-

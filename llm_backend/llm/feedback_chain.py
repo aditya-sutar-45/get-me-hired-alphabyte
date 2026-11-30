@@ -5,8 +5,7 @@ from dotenv import load_dotenv
 from langchain_pinecone import PineconeVectorStore
 from llm.embeddings import get_embeddings
 
-from google import genai
-from google.genai import types
+from groq import Groq
 
 from llm.prompts import feedback_system_instructions
 
@@ -82,21 +81,20 @@ def retrieve_context(qa_pairs):
 
 def get_feedback(context_qa_pairs):
     try:
-        client = genai.Client()
-        response = client.models.generate_content(
-            model="gemini-2.5-flash",
-            config=types.GenerateContentConfig(
-                temperature=0.2,
-                system_instruction=feedback_system_instructions,
-            ),
-            contents=[
+        client = Groq()
+        response = client.chat.completions.create(
+            model=os.getenv("GROQ_MODEL", "openai/gpt-oss-20b"),
+            temperature=0.2,
+            reasoning_format="hidden",
+            messages=[
+                {"role": "system", "content": feedback_system_instructions},
                 {
                     "role": "user",
-                    "parts": [{"text": json.dumps(context_qa_pairs, indent=2)}],
-                }
+                    "content": json.dumps(context_qa_pairs, indent=2),
+                },
             ],
         )
-        text_output = getattr(response, "text", "").strip()
+        text_output = (response.choices[0].message.content or "").strip()
         if not text_output:
             return []
 

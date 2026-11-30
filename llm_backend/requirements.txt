@@ -1,10 +1,10 @@
-livekit-agents[google]~=1.2
-livekit-agents[deepgram]~=1.2
-livekit-agents[elevenlabs]~=1.2
+livekit-agents[groq]~=1.9
+livekit-agents[deepgram]~=1.9
+livekit-agents[elevenlabs]~=1.9
 livekit-plugins-langchain~=1.1
-livekit-agents[silero]~=1.2
+livekit-agents[silero]~=1.9
 python-dotenv
-google-genai
+groq
 pypdf
 
 langgraph
@@ -12,7 +12,6 @@ langchain
 langchain-core
 langchain-text-splitters
 langchain-community
-langchain-google-genai
 langchain-pinecone
 langchain-ollama
 langchain-voyageai

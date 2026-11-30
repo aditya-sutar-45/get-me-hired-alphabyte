@@ -2,8 +2,7 @@ import os
 import json
 from pypdf import PdfReader
 from dotenv import load_dotenv
-from google import genai
-from google.genai import types
+from groq import Groq
 
 from llm.prompts import resume_system_instructions
 
@@ -42,16 +41,18 @@ def parse_resume_from_text(text: str) -> str:
         return ""
 
     try:
-        client = genai.Client()
-        response = client.models.generate_content(
-            model="gemini-3.8-flash",
-            config=types.GenerateContentConfig(
-                temperature=0.1,
-                system_instruction=resume_system_instructions,
-            ),
-            contents=text,
+        client = Groq()
+        response = client.chat.completions.create(
+            model=os.getenv("GROQ_MODEL", "openai/gpt-oss-20b"),
+            temperature=0.1,
+            reasoning_format="hidden",
+            messages=[
+                {"role": "system", "content": resume_system_instructions},
+                {"role": "user", "content": text},
+            ],
         )
-        return response.text.strip() if getattr(response, "text", None) else ""
+        content = response.choices[0].message.content
+        return content.strip() if content else ""
 
     except Exception as e:
         print("LLM parsing error: ", e)

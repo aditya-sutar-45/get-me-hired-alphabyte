@@ -2,7 +2,7 @@ import logging
 from dotenv import load_dotenv
 
 from livekit.agents import Agent, AgentSession, JobContext, WorkerOptions, cli
-from livekit.plugins import deepgram, google, elevenlabs, silero
+from livekit.plugins import deepgram, groq, elevenlabs, silero
 
 # Load environment variables
 load_dotenv()
@@ -33,8 +33,8 @@ async def entrypoint(ctx: JobContext):
             model="nova-2",
             language="en-US",
         ),
-        llm=google.LLM(
-            model="gemini-2.0-flash-exp",
+        llm=groq.LLM(
+            model=os.getenv("GROQ_VOICE_MODEL", "llama-3.3-70b-versatile"),
             temperature=0.8,
         ),
         tts=elevenlabs.TTS(
