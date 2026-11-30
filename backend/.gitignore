@@ -2,3 +2,5 @@
 /bin/
 /backend
 /backend.exe
+/sql/schema/global-bundle.pem
+/store/user/resume/*.pdf

@@ -5,3 +5,5 @@ vnev/
 llm/.env
 
 llm/__pycache__
+__pycache__/
+*.py[cod]
