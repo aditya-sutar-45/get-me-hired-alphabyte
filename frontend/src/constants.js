@@ -2,6 +2,7 @@ export const DARK_THEME = "business";
 export const LIGHT_THEME = "emerald";
 
 const PRODUCTION_GO_API_BASE_URL = "https://get-me-hired-alphabyte.onrender.com/v1";
+const PRODUCTION_LLM_API_BASE_URL = "https://get-me-hired-token-api.onrender.com";
 
 const normalizeBaseUrl = (url) => url?.trim().replace(/\/+$/, "") || "";
 
@@ -17,10 +18,11 @@ export const BACKEND_BASE_URL =
     ? PRODUCTION_GO_API_BASE_URL
     : "http://localhost:3000/v1");
 
-export const LLM_API_BASE_URL = localOrConfiguredUrl(
-  import.meta.env.VITE_LLM_API_BASE_URL,
-  "http://localhost:5000",
-);
+export const LLM_API_BASE_URL =
+  localOrConfiguredUrl(
+    import.meta.env.VITE_LLM_API_BASE_URL,
+    "http://localhost:5000",
+  ) || (import.meta.env.PROD ? PRODUCTION_LLM_API_BASE_URL : "");
 
 export const FEEDBACK_API_BASE_URL = localOrConfiguredUrl(
   import.meta.env.VITE_FEEDBACK_API_BASE_URL,
