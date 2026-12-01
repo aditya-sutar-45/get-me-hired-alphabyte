@@ -86,6 +86,22 @@ func (h Handler) HandlerLogin(w http.ResponseWriter, r *http.Request) {
 		// default /v1 path is replaced instead of shadowing this new session.
 		Path: "/v1",
 	}
+	usePartitionedCookie := h.CookieSecure && h.CookieSameSite == http.SameSiteNoneMode
+	if usePartitionedCookie {
+		// Remove a legacy unpartitioned cookie so it cannot shadow the new
+		// cookie in browsers that still allow third-party cookies.
+		http.SetCookie(w, &http.Cookie{
+			Name:     "jwt",
+			Value:    "",
+			Expires:  time.Unix(1, 0),
+			MaxAge:   -1,
+			HttpOnly: true,
+			Secure:   h.CookieSecure,
+			SameSite: h.CookieSameSite,
+			Path:     "/v1",
+		})
+		cookie.Partitioned = true
+	}
 
 	http.SetCookie(w, &cookie)
 	type Response struct {
@@ -126,17 +142,23 @@ func (h Handler) HandlerUser(w http.ResponseWriter, r *http.Request) {
 
 func (h Handler) HandlerLogout(w http.ResponseWriter, r *http.Request) {
 	for _, path := range []string{"/v1", "/"} {
-		cookie := http.Cookie{
-			Name:     "jwt",
-			Value:    "",
-			Expires:  time.Now().Add(-time.Hour),
-			MaxAge:   -1,
-			HttpOnly: true,
-			Secure:   h.CookieSecure,
-			SameSite: h.CookieSameSite,
-			Path:     path,
+		for _, partitioned := range []bool{false, true} {
+			if partitioned && (!h.CookieSecure || h.CookieSameSite != http.SameSiteNoneMode) {
+				continue
+			}
+			cookie := http.Cookie{
+				Name:        "jwt",
+				Value:       "",
+				Expires:     time.Now().Add(-time.Hour),
+				MaxAge:      -1,
+				HttpOnly:    true,
+				Secure:      h.CookieSecure,
+				SameSite:    h.CookieSameSite,
+				Path:        path,
+				Partitioned: partitioned,
+			}
+			http.SetCookie(w, &cookie)
 		}
-		http.SetCookie(w, &cookie)
 	}
 
 	type Response struct {
