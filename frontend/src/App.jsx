@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { createBrowserRouter, RouterProvider } from "react-router-dom";
 import InterviewRoom from "./pages/InterviewRoom.jsx";
 import LandingPage from "./pages/LandingPage.jsx";
@@ -13,6 +14,9 @@ import CompanyRoute from "./CompanyRoute.jsx";
 import Company from "./pages/Company.jsx";
 import CreateJob from "./pages/CreateJob.jsx";
 import JobKnowledgeBase from "./pages/JobKnowledgeBase.jsx";
+import { BACKEND_BASE_URL, LLM_API_BASE_URL } from "./constants.js";
+
+let healthChecksStarted = false;
 
 const router = createBrowserRouter([
   {
@@ -59,6 +63,21 @@ const router = createBrowserRouter([
 ]);
 
 function App() {
+  useEffect(() => {
+    if (healthChecksStarted) return;
+    healthChecksStarted = true;
+
+    const healthCheckUrls = [
+      `${BACKEND_BASE_URL}/healthz`,
+      LLM_API_BASE_URL ? `${LLM_API_BASE_URL}/health` : null,
+    ];
+
+    healthCheckUrls.filter(Boolean).forEach((url) => {
+      // The response is opaque; the request itself wakes the cross-origin service.
+      void fetch(url, { method: "GET", mode: "no-cors", cache: "no-store" }).catch(() => {});
+    });
+  }, []);
+
   return (
     <AuthProvider>
       <ThemeProvider>
