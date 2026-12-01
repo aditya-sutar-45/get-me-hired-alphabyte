@@ -1,0 +1,14 @@
+Flask
+Flask-Cors
+Flask-Limiter>=4,<5
+gunicorn
+python-dotenv
+groq
+lizard
+pypdf
+livekit-api
+langchain-core
+langchain-google-genai
+langchain-pinecone
+langchain-text-splitters
+pinecone

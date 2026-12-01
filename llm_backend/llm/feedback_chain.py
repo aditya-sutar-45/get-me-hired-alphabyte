@@ -9,7 +9,8 @@ from groq import Groq
 
 from llm.prompts import feedback_system_instructions
 
-load_dotenv()
+if os.getenv("APP_ENV", "development").strip().lower() != "production":
+    load_dotenv()
 
 
 def generate_pairs(cleaned_transcript):

@@ -7,7 +7,8 @@ from groq import Groq
 
 from llm.prompts import resume_system_instructions
 
-load_dotenv()
+if os.getenv("APP_ENV", "development").strip().lower() != "production":
+    load_dotenv()
 
 
 def get_text_from_resume(pdf_data: bytes) -> str:

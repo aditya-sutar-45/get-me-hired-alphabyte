@@ -1,11 +1,32 @@
+import asyncio
+import json
+import logging
+import os
+import re
+import time
+from urllib.parse import urlsplit
+from uuid import UUID, uuid4
+
+from dotenv import load_dotenv
+
+# Load local environment files only for local development. In production, the
+# process/container must receive secrets from its runtime configuration.
+app_env = os.getenv("APP_ENV", "development").strip().lower()
+if app_env not in {"development", "test", "production"}:
+    raise RuntimeError("APP_ENV must be development, test, or production")
+if app_env != "production":
+    load_dotenv()
+    app_env = os.getenv("APP_ENV", "development").strip().lower()
+if app_env not in {"development", "test", "production"}:
+    raise RuntimeError("APP_ENV must be development, test, or production")
+
 from flask import Flask, g, jsonify, request
 from flask_cors import CORS
+from flask_limiter import Limiter
+from flask_limiter.util import get_remote_address
 from livekit import api
-import os
-import time
-import json
-from dotenv import load_dotenv
 from werkzeug.exceptions import RequestEntityTooLarge
+from werkzeug.middleware.proxy_fix import ProxyFix
 
 from groq import Groq
 import lizard
@@ -15,18 +36,22 @@ from llm.ingest_custom import fetch_default_docs, ingest_kb, search_kb
 from parsing.resume import get_text_from_resume, parse_resume_from_text
 from pdf_fetch import fetch_signed_pdf
 
-import asyncio
-import logging
-import re
-from urllib.parse import urlsplit
-from uuid import UUID, uuid4
-
-load_dotenv()
-
 app = Flask(__name__)
-app_env = os.getenv("APP_ENV", "development").strip().lower()
-if app_env not in {"development", "test", "production"}:
-    raise RuntimeError("APP_ENV must be development, test, or production")
+logger = logging.getLogger("avatar-control")
+
+try:
+    trusted_proxy_hops = int(os.getenv("TRUSTED_PROXY_HOPS", "0"))
+except ValueError as exc:
+    raise RuntimeError("TRUSTED_PROXY_HOPS must be a non-negative integer") from exc
+if trusted_proxy_hops < 0:
+    raise RuntimeError("TRUSTED_PROXY_HOPS must be a non-negative integer")
+if trusted_proxy_hops:
+    app.wsgi_app = ProxyFix(
+        app.wsgi_app,
+        x_for=trusted_proxy_hops,
+        x_proto=trusted_proxy_hops,
+    )
+
 cors_value = os.getenv("CORS_ALLOWED_ORIGINS", "")
 if not cors_value and app_env == "production":
     raise RuntimeError("CORS_ALLOWED_ORIGINS is required in production")
@@ -51,7 +76,48 @@ for origin in cors_origins:
         raise RuntimeError("CORS_ALLOWED_ORIGINS must contain exact HTTP(S) origins")
     if app_env == "production" and parsed_origin.scheme != "https":
         raise RuntimeError("production CORS origins must use HTTPS")
-CORS(app, origins=cors_origins)
+
+if app_env == "production":
+    required_production_env = (
+        "GROQ_API_KEY",
+        "GOOGLE_API_KEY",
+        "PINECONE_API_KEY",
+        "INDEX_NAME",
+        "LIVEKIT_URL",
+        "LIVEKIT_API_KEY",
+        "LIVEKIT_API_SECRET",
+    )
+    missing_production_env = [
+        name for name in required_production_env if not os.getenv(name)
+    ]
+    if missing_production_env:
+        raise RuntimeError(
+            "Missing required production environment variables: "
+            + ", ".join(missing_production_env)
+        )
+    livekit_url = urlsplit(os.environ["LIVEKIT_URL"])
+    try:
+        livekit_url.port
+    except ValueError as exc:
+        raise RuntimeError("LIVEKIT_URL is invalid") from exc
+    if (
+        livekit_url.scheme not in {"wss", "https"}
+        or not livekit_url.hostname
+        or livekit_url.path
+        or livekit_url.query
+        or livekit_url.fragment
+        or livekit_url.username
+        or livekit_url.password
+    ):
+        raise RuntimeError("LIVEKIT_URL must be a secure LiveKit host URL")
+
+CORS(
+    app,
+    origins=cors_origins,
+    methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Content-Type"],
+    max_age=600,
+)
 app.config["MAX_CONTENT_LENGTH"] = 4 * 1024 * 1024
 MAX_CODE_CHARS = 100_000
 MAX_TRANSCRIPT_ITEMS = 500
@@ -59,14 +125,35 @@ MAX_TRANSCRIPT_TEXT_CHARS = 10_000
 SUPPORTED_LANGUAGES = {"python", "java", "javascript", "go"}
 
 logging.basicConfig(level=logging.INFO)
-logger = logging.getLogger("avatar-control")
 if not cors_value:
     logger.warning("CORS_ALLOWED_ORIGINS is unset; using the localhost development origin")
+
+rate_limit_storage_uri = os.getenv("RATE_LIMIT_STORAGE_URI", "memory://").strip()
+if app_env == "production" and rate_limit_storage_uri == "memory://":
+    logger.warning(
+        "rate limits use per-process memory; keep one worker/instance or configure shared storage"
+    )
+limiter = Limiter(
+    key_func=get_remote_address,
+    app=app,
+    storage_uri=rate_limit_storage_uri,
+    headers_enabled=True,
+)
 
 
 @app.errorhandler(RequestEntityTooLarge)
 def request_too_large(_error):
     return jsonify({"error": "request body exceeds the 4 MiB limit"}), 413
+
+
+@app.errorhandler(429)
+def rate_limit_exceeded(error):
+    response = jsonify({"error": "too many requests; try again later"})
+    response.status_code = 429
+    retry_after = error.get_response().headers.get("Retry-After")
+    if retry_after:
+        response.headers["Retry-After"] = retry_after
+    return response
 
 
 @app.before_request
@@ -89,7 +176,15 @@ def finish_request_log(response):
         response.status_code,
         (time.monotonic() - started_at) * 1000,
     )
+    if app_env == "production":
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        if request.is_secure:
+            response.headers["Strict-Transport-Security"] = "max-age=31536000"
     return response
+
 
 # Store active avatar sessions
 active_avatar_sessions = {}
@@ -154,6 +249,7 @@ active_avatar_sessions = {}
 
 
 @app.route("/create-room", methods=["POST"])
+@limiter.limit("10 per minute")
 def create_room_with_metadata():
     """Generate token with job metadata in participant metadata"""
     try:
@@ -248,6 +344,7 @@ def create_room_with_metadata():
 
 
 @app.route("/analyze", methods=["POST"])
+@limiter.limit("20 per minute")
 def analyze_code():
     """Code analysis endpoint with Lizard + Groq AI"""
     try:
@@ -363,6 +460,7 @@ Instructions:
 
 
 @app.route("/parse", methods=["POST"])
+@limiter.limit("10 per minute")
 def parse_resume():
     from pdf_fetch import InvalidPDFDocument, InvalidPDFURL, PDFStorageError, PDFTooLarge
 
@@ -399,6 +497,7 @@ def parse_resume():
 
 
 @app.route("/ingest_kb", methods=["POST"])
+@limiter.limit("10 per minute")
 def ingest_knowledge_base():
     from pdf_fetch import InvalidPDFDocument, InvalidPDFURL, PDFStorageError, PDFTooLarge
 
@@ -435,6 +534,7 @@ def ingest_knowledge_base():
 
 
 @app.route("/kb/<kb_id>", methods=["GET"])
+@limiter.limit("60 per minute")
 def get_kb(kb_id):
     try:
         kb_id = str(UUID(kb_id))
@@ -454,6 +554,7 @@ def get_kb(kb_id):
 
 
 @app.route("/feedback", methods=["POST"])
+@limiter.limit("10 per minute")
 def generate_feedback():
     data = request.get_json(silent=True)
     if not isinstance(data, dict) or not isinstance(data.get("transcript"), list):

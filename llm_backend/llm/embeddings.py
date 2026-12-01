@@ -1,5 +1,6 @@
 from functools import lru_cache
 from math import sqrt
+import os
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -7,7 +8,8 @@ from langchain_core.embeddings import Embeddings
 from langchain_google_genai import GoogleGenerativeAIEmbeddings
 
 # Load llm_backend/llm/.env for local runs. AWS environment variables still work.
-load_dotenv(Path(__file__).resolve().parent / ".env")
+if os.getenv("APP_ENV", "development").strip().lower() != "production":
+    load_dotenv(Path(__file__).resolve().parent / ".env")
 
 
 class _NormalizedEmbeddings(Embeddings):
