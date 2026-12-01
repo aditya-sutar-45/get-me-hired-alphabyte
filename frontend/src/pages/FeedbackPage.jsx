@@ -6,6 +6,7 @@ import {
   TrendingUp,
   ArrowLeft
 } from "lucide-react";
+import { LLM_API_BASE_URL, serviceEndpoint } from "../constants";
 
 const FeedbackPage = () => {
   const location = useLocation();
@@ -32,11 +33,18 @@ const FeedbackPage = () => {
 
     const fetchFeedback = async () => {
       try {
-        const res = await fetch("http://localhost:5000/feedback", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ transcript: data.sessionDetails.transcript }),
-        });
+        const res = await fetch(
+          serviceEndpoint(
+            LLM_API_BASE_URL,
+            "VITE_LLM_API_BASE_URL",
+            "/feedback",
+          ),
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ transcript: data.sessionDetails.transcript }),
+          },
+        );
 
         const result = await res.json();
         setFeedback(result.feedback || []);

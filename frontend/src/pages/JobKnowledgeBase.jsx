@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
+import { LLM_API_BASE_URL, serviceEndpoint } from "../constants";
 
 
 function JobKnowledgeBase() {
@@ -17,8 +18,13 @@ function JobKnowledgeBase() {
     setLoading(true);
 
     try {
+      const search = searchQuery ? `?search=${encodeURIComponent(searchQuery)}` : "";
       const res = await fetch(
-        `http://localhost:5000/kb/${id}${searchQuery ? `?search=${searchQuery}` : ""}`
+        serviceEndpoint(
+          LLM_API_BASE_URL,
+          "VITE_LLM_API_BASE_URL",
+          `/kb/${id}${search}`,
+        ),
       );
 
       const data = await res.json();

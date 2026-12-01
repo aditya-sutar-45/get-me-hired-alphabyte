@@ -1,4 +1,8 @@
 import React, { useEffect, useState, useRef } from "react";
+import {
+  serviceEndpoint,
+  VIDEO_ANALYSIS_API_BASE_URL,
+} from "../../constants";
 
 const VideoPanel = ({
   videoRef,
@@ -129,7 +133,7 @@ const VideoPanel = ({
 
   // ───────── backend analyze loop ─────────
   useEffect(() => {
-    if (!hasStream || !videoRef?.current) {
+    if (!hasStream || !videoRef?.current || !VIDEO_ANALYSIS_API_BASE_URL) {
       if (analysisTimeoutRef.current) {
         clearTimeout(analysisTimeoutRef.current);
         analysisTimeoutRef.current = null;
@@ -162,11 +166,18 @@ const VideoPanel = ({
       const base64Frame = offscreen.toDataURL("image/jpeg", 0.5).split(",")[1];
 
       try {
-        const res = await fetch("http://127.0.0.1:5001/analyze", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ frame: base64Frame }),
-        });
+        const res = await fetch(
+          serviceEndpoint(
+            VIDEO_ANALYSIS_API_BASE_URL,
+            "VITE_VIDEO_ANALYSIS_API_BASE_URL",
+            "/analyze",
+          ),
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ frame: base64Frame }),
+          },
+        );
 
         if (res.ok) {
           const data = await res.json();

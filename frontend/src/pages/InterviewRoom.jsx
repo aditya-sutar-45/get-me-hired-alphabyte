@@ -11,6 +11,11 @@ import toast, { Toaster } from "react-hot-toast";
 import { io } from "socket.io-client";
 import { useAuth } from "../contexts/AuthContext";
 import { createInterviewSession, updateInterviewSession } from "../api/api";
+import {
+  FEEDBACK_API_BASE_URL,
+  LLM_API_BASE_URL,
+  serviceEndpoint,
+} from "../constants";
 
 const InterviewRoom = () => {
   const location = useLocation();
@@ -116,16 +121,19 @@ const InterviewRoom = () => {
     console.log("Code sent to agent:", codeValue);
     setAnalysis("");
 
-    const res = await fetch("http://localhost:5000/analyze", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
+    const res = await fetch(
+      serviceEndpoint(LLM_API_BASE_URL, "VITE_LLM_API_BASE_URL", "/analyze"),
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          code: codeValue,
+          language: language,
+        }),
       },
-      body: JSON.stringify({
-        code: codeValue,
-        language: language,
-      }),
-    });
+    );
 
     if (!res.ok) {
       console.error("Analysis request failed");
@@ -298,16 +306,23 @@ const InterviewRoom = () => {
       setDBSessionID(d.id)
       console.log(d)
 
-      const response = await fetch("http://localhost:5000/create-room", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          participant: participantName,
-          jobData: jobData,
-          resumeData: user?.parsed_resume || "",
-          enableAvatar: enableAvatar, // Send avatar preference
-        }),
-      });
+      const response = await fetch(
+        serviceEndpoint(
+          LLM_API_BASE_URL,
+          "VITE_LLM_API_BASE_URL",
+          "/create-room",
+        ),
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            participant: participantName,
+            jobData: jobData,
+            resumeData: user?.parsed_resume || "",
+            enableAvatar: enableAvatar, // Send avatar preference
+          }),
+        },
+      );
 
       if (!response.ok) {
         const errorText = await response.text();
@@ -977,7 +992,7 @@ const InterviewRoom = () => {
               isAgentSpeaking={isAgentSpeaking}
               onSendMessage={handleSendMessage}
               messageInputDisabled={!isConnected}
-              apiBaseUrl="http://localhost:6969"
+              apiBaseUrl={FEEDBACK_API_BASE_URL}
               allFeedback={allFeedback}
               setAllFeedback={setAllFeedback}
             />
