@@ -20,12 +20,12 @@ R2_ACCESS_KEY_ID=your-r2-access-key-id
 R2_SECRET_ACCESS_KEY=your-r2-secret-access-key
 
 LLM_SERVER_URL=http://localhost:5000
-CORS_ALLOWED_ORIGINS=http://localhost:5173
+CORS_ALLOWED_ORIGINS=http://localhost:5173,https://main.d1sf31qh44ftsn.amplifyapp.com
 ```
 
 `DB_URL` query parameters are preserved. Set `DB_SSLMODE` and/or `DB_SSLROOTCERT` to override those individual parameters when needed. `CORS_ALLOWED_ORIGINS` accepts a comma-separated list. The defaults are suitable only for local development.
 
-For local development, an unset `JWT_SECRET` is replaced with a random, process-local key, so logins expire when the backend restarts. For AWS, set `APP_ENV=production`, provide a stable random `JWT_SECRET` with at least 32 bytes, and set `COOKIE_SECURE=true`. Use `COOKIE_SAMESITE=none` when the browser frontend and API are on different sites; `none` requires secure cookies and HTTPS. Set `CORS_ALLOWED_ORIGINS` to the exact HTTPS frontend origin(s). The API refuses to start in production if these security settings are missing or invalid. Do not use the development defaults in AWS.
+For local development, an unset `JWT_SECRET` is replaced with a random, process-local key, so logins expire when the backend restarts. For AWS, set `APP_ENV=production`, provide a stable random `JWT_SECRET` with at least 32 bytes, and set `COOKIE_SECURE=true`. Use `COOKIE_SAMESITE=none` when the browser frontend and API are on different sites; `none` requires secure cookies and HTTPS. Set `CORS_ALLOWED_ORIGINS=https://main.d1sf31qh44ftsn.amplifyapp.com` on the Go API and Python LLM service in AWS (plus any other deployed frontend origins, comma-separated). Use exact origins without a trailing slash or path. The API refuses to start in production if these security settings are missing or invalid. Do not use the development defaults in AWS.
 
 `LLM_SERVER_URL` should be the reachable base URL for the Python service. The local default is `http://localhost:5000`; it is required in production so the API cannot silently call its own container.
 

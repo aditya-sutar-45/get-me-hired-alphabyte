@@ -2,6 +2,8 @@ import { useState } from "react";
 import { BACKEND_BASE_URL } from "../constants";
 import { useAuth } from "../contexts/AuthContext";
 import { useNavigate } from "react-router-dom";
+import toast from "react-hot-toast";
+import { validateJobFields, validatePDFFile } from "../utils/formValidation";
 
 function CreateJob() {
   const [title, setTitle] = useState("");
@@ -17,6 +19,20 @@ function CreateJob() {
   const { user } = useAuth();
   const navigate = useNavigate();
 
+  const addCustomLanguage = () => {
+    const language = customLanguage.trim();
+    if (!language || Array.from(language).length > 64) {
+      toast.error("Each required skill must be between 1 and 64 characters.");
+      return;
+    }
+    if (customLanguages.length >= 30) {
+      toast.error("You can add at most 30 required skills.");
+      return;
+    }
+    setCustomeLanguages((previous) => [...previous, language]);
+    setCustomLanguage("");
+  };
+
   const toggleLanguage = (lang) => {
     setSelectedLanguages((prev) =>
       prev.includes(lang)
@@ -26,36 +42,73 @@ function CreateJob() {
   };
 
   async function submitJob() {
-    const formData = new FormData();
-
+    const languages = (customInterview ? customLanguages : selectedLanguages)
+      .map((language) => language.trim());
     const params = {
-      company_name: user.company_name,
-      title,
-      description,
+      company_name: user?.company_name?.trim() ?? "",
+      title: title.trim(),
+      description: description.trim(),
       custom_interview: customInterview,
-      languages: customInterview ? customLanguages : selectedLanguages,
+      languages,
     };
 
+    const validationError = validateJobFields({
+      companyName: params.company_name,
+      title: params.title,
+      description: params.description,
+      languages,
+    });
+    if (validationError) {
+      toast.error(validationError);
+      return;
+    }
+
+    if (customInterview) {
+      const fileError = await validatePDFFile(kbFile, "Knowledge base");
+      if (fileError) {
+        toast.error(fileError);
+        return;
+      }
+    }
+
+    const formData = new FormData();
     formData.append("params", JSON.stringify(params));
 
     if (customInterview && kbFile) {
       formData.append("knowledge_base", kbFile);
     }
 
-    const res = await fetch(`${BACKEND_BASE_URL}/jobs`, {
-      method: "POST",
-      body: formData,
-      credentials: "include",
-    });
+    try {
+      const res = await fetch(`${BACKEND_BASE_URL}/jobs`, {
+        method: "POST",
+        body: formData,
+        credentials: "include",
+      });
 
-    if (!res.ok) return console.error(await res.text());
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast.error(data.error || "Could not create job.");
+        return;
+      }
 
-    navigate("/job");
+      toast.success("Job created.");
+      navigate("/job");
+    } catch {
+      toast.error("Could not create job. Check your connection and try again.");
+    }
   }
 
   return (
     <div className="w-full flex justify-center px-4 py-10">
-      <div className="w-full max-w-3xl bg-base-200 border border-base-300 rounded-xl p-8 shadow-md">
+      <form
+        className="w-full max-w-3xl"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void submitJob();
+        }}
+        noValidate
+      >
+      <div className="bg-base-200 border border-base-300 rounded-xl p-8 shadow-md">
 
         <h1 className="text-3xl font-bold mb-6">Create New Job</h1>
 
@@ -103,7 +156,8 @@ function CreateJob() {
               <input
                 type="file"
                 className="file-input file-input-bordered w-full"
-                onChange={(e) => setKbFile(e.target.files[0])}
+                accept=".pdf,application/pdf"
+                onChange={(e) => setKbFile(e.target.files?.[0] ?? null)}
               />
             </div>
 
@@ -120,12 +174,8 @@ function CreateJob() {
                 />
                 <button
                   className="btn join-item"
-                  onClick={() => {
-                    if (customLanguage.trim() !== "")
-                      setCustomeLanguages((p) => [...p, customLanguage]);
-
-                    setCustomLanguage("");
-                  }}
+                  onClick={addCustomLanguage}
+                  type="button"
                 >
                   Add
                 </button>
@@ -155,6 +205,7 @@ function CreateJob() {
               {languages.map((lang) => (
                 <button
                   key={lang}
+                  type="button"
                   className={`px-4 py-2 rounded-full border transition ${selectedLanguages.includes(lang)
                     ? "bg-primary text-white border-primary"
                     : "bg-base-200 border-base-300"
@@ -185,14 +236,14 @@ function CreateJob() {
 
         <button
           className="btn btn-primary w-full mt-6"
-          onClick={submitJob}
+          type="submit"
         >
           Create Job
         </button>
       </div>
+      </form>
     </div>
   );
 }
 
 export default CreateJob;
-

@@ -1,6 +1,12 @@
 import { useState } from "react";
 import { useAuth } from "../contexts/AuthContext";
 import { useNavigate } from "react-router-dom";
+import toast from "react-hot-toast";
+import {
+  validateCompanyFields,
+  validatePDFFile,
+  validateRegistrationFields,
+} from "../utils/formValidation";
 
 function Register() {
   const [role, setRole] = useState("student"); // student | company
@@ -22,26 +28,62 @@ function Register() {
   const { register, registerAsCompany, loading } = useAuth();
   const navigate = useNavigate();
 
-  const submit = async () => {
+  const submit = async (event) => {
+    event.preventDefault();
+    const credentials = role === "student"
+      ? { username, email, password }
+      : { username: companyUsername, email: companyEmail, password: companyPassword };
+    const registrationError = validateRegistrationFields(credentials);
+    if (registrationError) {
+      toast.error(registrationError);
+      return;
+    }
+
     try {
       if (role === "student") {
-        await register(username, email, password, resume);
-        navigate(`/profile/${username}`);
+        const resumeError = await validatePDFFile(resume, "Resume");
+        if (resumeError) {
+          toast.error(resumeError);
+          return;
+        }
+
+        const normalizedUsername = username.trim();
+        await register(normalizedUsername, email.trim(), password, resume);
+        navigate(`/profile/${normalizedUsername}`);
       } else {
-        await registerAsCompany(companyUsername, companyEmail, companyPassword, companyName, companyWebsite, companyDescription); // backend should detect company
-        navigate(`/profile/${companyUsername}`);
+        const companyError = validateCompanyFields({
+          name: companyName,
+          website: companyWebsite,
+          description: companyDescription,
+        });
+        if (companyError) {
+          toast.error(companyError);
+          return;
+        }
+
+        const normalizedUsername = companyUsername.trim();
+        await registerAsCompany(
+          normalizedUsername,
+          companyEmail.trim(),
+          companyPassword,
+          companyName.trim(),
+          companyWebsite.trim(),
+          companyDescription.trim(),
+        );
+        navigate(`/profile/${normalizedUsername}`);
       }
     } catch (err) {
-      alert(err.message);
+      toast.error(err.message || "Registration failed.");
     }
   };
 
   return (
     <div className="w-dvw h-screen flex justify-center items-center">
-      <fieldset className="fieldset bg-base-200 border-base-300 rounded-box w-2/5 border p-4">
-        <legend className="fieldset-legend w-full text-lg font-space-mono">
-          Register
-        </legend>
+      <form className="w-2/5" onSubmit={submit} noValidate>
+        <fieldset className="fieldset bg-base-200 border-base-300 rounded-box w-full border p-4">
+          <legend className="fieldset-legend w-full text-lg font-space-mono">
+            Register
+          </legend>
 
         {/* ✅ ROLE TOGGLE BUTTONS */}
         <div className="flex gap-2 mb-4">
@@ -98,8 +140,8 @@ function Register() {
               <input
                 type="file"
                 className="file-input w-full"
-                accept=".pdf"
-                onChange={(e) => setResume(e.target.files[0])}
+                accept=".pdf,application/pdf"
+                onChange={(e) => setResume(e.target.files?.[0] ?? null)}
               />
               <label className="label">format: pdf</label>
             </fieldset>
@@ -162,7 +204,7 @@ function Register() {
         <button
           disabled={loading}
           className="btn btn-neutral w-full mt-4"
-          onClick={submit}
+          type="submit"
         >
           {loading ? (
             <span className="loading loading-spinner"></span>
@@ -170,7 +212,8 @@ function Register() {
             "Register"
           )}
         </button>
-      </fieldset>
+        </fieldset>
+      </form>
     </div>
   );
 }

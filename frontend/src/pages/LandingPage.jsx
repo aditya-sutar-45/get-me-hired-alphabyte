@@ -1,6 +1,5 @@
 
 import { ArrowRight, Mic, FileText, BarChart3, Building2, MessageSquare, Check } from "lucide-react";
-import { Toaster } from "react-hot-toast";
 import { useNavigate } from "react-router-dom";
 import { useEffect, useRef, useState } from "react";
 
@@ -32,8 +31,6 @@ function LandingPage() {
 
   return (
     <div className="overflow-x-hidden relative">
-      <Toaster />
-      
       {/* Global Animated Grid Background */}
       <div className="fixed inset-0 h-full w-full -z-10 bg-base-200">
         <div 
@@ -722,4 +719,3 @@ function LandingPage() {
 }
 
 export default LandingPage;
-

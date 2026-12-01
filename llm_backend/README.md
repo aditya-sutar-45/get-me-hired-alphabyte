@@ -65,7 +65,7 @@ pip install -r requirements.txt
 
 ## Run Token Server
 
-Set `APP_ENV=production` and `CORS_ALLOWED_ORIGINS` to the exact HTTPS frontend origin(s), comma-separated, in AWS. For local use, `CORS_ALLOWED_ORIGINS` can be `http://localhost:5173`. Set `LLM_PORT` if the service should listen on a port other than 5000. The service validates request sizes and payload shapes; HTTP access logs include request IDs, route, status, and duration, and never include request bodies.
+Set `APP_ENV=production` and `CORS_ALLOWED_ORIGINS=https://main.d1sf31qh44ftsn.amplifyapp.com` in the AWS environment for this service. If there are multiple deployed frontends, list their exact HTTPS origins comma-separated, without trailing slashes or paths. For local use, `CORS_ALLOWED_ORIGINS` can include `http://localhost:5173`. Set `LLM_PORT` if the service should listen on a port other than 5000. The service validates request sizes and payload shapes; HTTP access logs include request IDs, route, status, and duration, and never include request bodies.
 
 For production, install the requirements and run behind Gunicorn (the Flask development server is for local use only):
 

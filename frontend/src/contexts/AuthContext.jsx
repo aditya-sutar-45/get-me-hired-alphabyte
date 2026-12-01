@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useState } from "react";
 import { BACKEND_BASE_URL } from "../constants";
+import toast from "react-hot-toast";
 
 const AuthContext = createContext();
 
@@ -23,15 +24,17 @@ export function AuthProvider({ children }) {
 
       if (response.status === 401) {
         setUser(null);
-        return;
+        return null;
       }
 
       if (!response.ok) throw new Error("failed to fetch user");
 
       const data = await response.json();
       setUser(data);
+      return data;
     } catch (err) {
       setUser(null);
+      return null;
     } finally {
       setLoading(false);
     }
@@ -65,7 +68,10 @@ export function AuthProvider({ children }) {
         setAuthError(message);
         throw new Error(message);
       } else {
-        await login(username, password);
+        const loginError = await login(username, password);
+        if (loginError) {
+          throw new Error("Account created, but automatic sign-in failed. Please log in manually.");
+        }
       }
 
       return data;
@@ -104,7 +110,7 @@ export function AuthProvider({ children }) {
         setAuthError(message);
         throw new Error(message);
       } else {
-        alert("registered as a company")
+        toast.success("Registered as a company.");
       }
 
       return data;
@@ -131,13 +137,23 @@ export function AuthProvider({ children }) {
       const data = await res.json();
 
       if (res.ok) {
-        await fetchUser();
+        const currentUser = await fetchUser();
+        if (!currentUser) {
+          const message = "Login succeeded, but the session could not be loaded. Please try logging in again.";
+          setAuthError(message);
+          return message;
+        }
+        return "";
       } else {
-        setAuthError("incorrect username/ password");
+        const message = "Incorrect username or password.";
+        setAuthError(message);
+        return message;
       }
     } catch (err) {
-      setAuthError("something went wrong");
+      const message = "Something went wrong while logging in.";
+      setAuthError(message);
       console.error(err);
+      return message;
     } finally {
       setLoading(false);
     }
