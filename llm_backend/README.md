@@ -80,5 +80,31 @@ Keep this terminal running.
 Open a new terminal, activate the virtual environment again, then run:
 
 ```bash
-python voice_agent.py dev
+lk agent dev voice_agent.py
 ```
+
+## Deploy the voice agent to LiveKit Cloud
+
+The deployment files in this folder build only the LiveKit worker. The Flask token/API server and the feedback hint API are separate services; the frontend still needs public URLs for those services before the full website can work outside your computer.
+
+1. Install the latest LiveKit CLI using the [official CLI instructions](https://docs.livekit.io/reference/developer-tools/livekit-cli/).
+2. From this folder, sign in and select the existing LiveKit project:
+   
+       lk cloud auth
+       lk project list
+       lk project set-default get-me-hired
+
+   If the project has a different exact name in the CLI list, use that name.
+3. Copy agent-secrets.example.env to agent-secrets.env and fill in the provider and Pinecone values. Keep agent-secrets.env private; it is ignored by Git. LiveKit Cloud supplies LIVEKIT_URL, LIVEKIT_API_KEY, and LIVEKIT_API_SECRET to the agent automatically, so do not add those to this file.
+4. For hints in the deployed agent, set HINT_API_URL to the reachable URL of the separately hosted feedback service, ending in /generate_hint. Leave it empty to disable hints on LiveKit Cloud. The local fallback is http://localhost:6969/generate_hint.
+5. Create and deploy the worker from this folder:
+
+       lk agent create --secrets-file agent-secrets.env --ignore-empty-secrets
+
+   This command creates livekit.toml and deploys the first version. It performs a cloud deployment; review the selected project and secret values before running it.
+6. Check the deployment:
+
+       lk agent status
+       lk agent logs
+
+For later code updates, run lk agent deploy from this folder. The worker uses the production start command in Dockerfile; local development uses lk agent dev voice_agent.py.

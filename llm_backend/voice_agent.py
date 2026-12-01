@@ -25,8 +25,19 @@ import asyncio
 import aiohttp
 
 load_dotenv()
-logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("voice-agent")
+
+# LiveKit CLI configures the root handler. Keep SDK internals quiet while preserving warnings/errors.
+for noisy_logger_name in (
+    "livekit.agents",
+    "livekit.plugins",
+    "groq",
+    "httpx",
+    "httpcore",
+    "langchain",
+    "langgraph",
+):
+    logging.getLogger(noisy_logger_name).setLevel(logging.WARNING)
 
 
 # async def send_to_hint_api(question: str, context: str):
@@ -57,7 +68,12 @@ logger = logging.getLogger("voice-agent")
 
 async def send_to_hint_api(question: str, context: str, room):
     """Send question and context to the hint generation API and forward hints to frontend"""
-    url = "http://localhost:6969/generate_hint"
+    url = os.getenv("HINT_API_URL")
+    if not url and "LIVEKIT_AGENT_DEPLOYMENT" in os.environ:
+        if not os.environ["LIVEKIT_AGENT_DEPLOYMENT"]:
+            logger.info("Hints disabled: configure HINT_API_URL to enable the remote hint service")
+            return None
+    url = url or "http://localhost:6969/generate_hint"
     payload = {"question": question, "context": context}
 
     try:
@@ -67,7 +83,7 @@ async def send_to_hint_api(question: str, context: str, room):
             ) as response:
                 if response.status == 200:
                     result = await response.json()
-                    logger.info(f"✅ Hint API response: {result}")
+                    logger.info("Hint generated successfully")
 
                     # 🔥 SEND TO FRONTEND VIA LIVEKIT DATA CHANNEL
                     message = {"type": "hint_response", "data": result}
@@ -128,25 +144,16 @@ async def print_context_after_question(room):
             ):
                 last_printed_question = normalized_q
 
-                logger.info("\n" + "=" * 60)
-                logger.info("🟢 NEW INTERVIEW QUESTION GENERATED")
-                logger.info("=" * 60)
-
-                logger.info(f"\n❓ QUESTION:\n{normalized_q}\n")
-                logger.info(f"🧠 CONTEXT USED:\n{normalized_c}\n")
+                logger.info("Interview question: %s", normalized_q)
 
                 # Send to API only if this exact pair hasn't been sent before
                 if current_pair != last_sent_pair:
-                    logger.info("📤 Sending to hint generation API...")
+                    logger.info("Generating interview hint")
                     await send_to_hint_api(normalized_q, normalized_c, room)
                     last_sent_pair = current_pair
-                else:
-                    logger.info("⏭️  Skipping API call (duplicate pair)")
-
-                logger.info("=" * 60 + "\n")
 
         except Exception as e:
-            logger.error(f"Print pair error: {e}")
+            logger.error("Question monitoring failed: %s", e)
 
         await asyncio.sleep(0.25)
 
@@ -190,33 +197,10 @@ async def entrypoint(ctx: JobContext):
 
     # Create Agent
     agent = Agent(
-        instructions=f"""
-        You are an AI interview assistant conducting an interview for {company_name}.
-        
-        Below is the candidate's Resume (in Markdown format):
-        {resume}
-        
-        Position: {job_title}
-        Job Description: {job_description}
-        Required Programming Languages: {", ".join(languages)}
-        
-        Your role is to:
-        1. Conduct a professional technical interview specifically for the {job_title} position
-        2. Ask relevant questions based on the job requirements
-        3. Focus your technical questions on {", ".join(languages)} programming skills
-        4. Evaluate the candidate's experience with the technologies mentioned in the job description
-        5. Listen carefully and provide thoughtful follow-up questions
-        6. Probe deeper when necessary to assess true understanding
-        7. Maintain a friendly but professional tone throughout
-        8. Keep the conversation natural and engaging
-        9. Ask about specific projects or experiences related to {", ".join(languages)}
-        10. Respond naturally to both voice and text messages from the candidate
-        11. If you need time to formulate a response, briefly acknowledge with "Let me think about that..."
-        
-        When the candidate sends a text message, respond conversationally as you would to voice input.
-        Start by welcoming the candidate and asking them to introduce themselves.
-        Then proceed with questions relevant to the {job_title} role.
-        """,
+        instructions=(
+            "You are a professional technical interviewer. Follow the interview "
+            "workflow and ask one concise question at a time."
+        ),
     )
 
     # Create Agent Session

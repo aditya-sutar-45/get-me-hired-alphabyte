@@ -1,0 +1,12 @@
+.env
+.env.*
+llm/.env
+llm/.env.*
+agent-secrets.env
+.git
+venv/
+.venv/
+**/__pycache__/
+*.py[cod]
+llm/data/
+tests/

@@ -1,0 +1,14 @@
+# Runtime dependencies for the LiveKit voice worker only.
+livekit-agents[groq]~=1.9
+livekit-agents[deepgram]~=1.9
+livekit-agents[silero]~=1.9
+livekit-plugins-langchain~=1.1
+livekit-plugins-bey
+python-dotenv
+aiohttp
+langgraph
+langchain-core
+langchain-groq
+langchain-pinecone
+langchain-google-genai
+pinecone

@@ -1,4 +1,6 @@
+import logging
 import os
+import re
 from typing import Annotated, List, TypedDict, cast
 from dotenv import load_dotenv
 from langchain_core.documents import Document
@@ -14,6 +16,21 @@ from llm.context_store import context_store
 from llm.prompts import interview_prompt
 
 load_dotenv()
+logger = logging.getLogger("voice-agent")
+
+_required_env = (
+    "GROQ_API_KEY",
+    "GOOGLE_API_KEY",
+    "PINECONE_API_KEY",
+    "INDEX_NAME",
+    "DEEPGRAM_API_KEY",
+)
+_missing_env = [name for name in _required_env if not os.getenv(name)]
+if _missing_env:
+    raise RuntimeError(
+        "Missing required voice-agent environment variables: "
+        + ", ".join(_missing_env)
+    )
 
 # idk
 llm = ChatGroq(
@@ -27,6 +44,141 @@ embeddings = get_embeddings()
 pc = Pinecone(api_key=os.environ["PINECONE_API_KEY"])
 index = pc.Index(os.environ["INDEX_NAME"])
 vector_store = PineconeVectorStore(embedding=embeddings, index=index)
+
+
+def _clip_text(text: str, max_chars: int) -> str:
+    """Trim text at a word boundary while keeping it readable."""
+    text = " ".join(text.split())
+    if len(text) <= max_chars:
+        return text
+    clipped = text[:max_chars].rsplit(" ", 1)[0].rstrip(" ,;:-")
+    return clipped + "…"
+
+
+def _compact_resume(resume: str | None) -> str:
+    """Keep only concise, interview-relevant resume sections and omit contact details."""
+    if not resume or not resume.strip():
+        return "Not provided."
+
+    section_budgets = {
+        "summary": 400,
+        "skills": 350,
+        "experience": 400,
+        "projects": 650,
+    }
+    sections: dict[str, list[str]] = {name: [] for name in section_budgets}
+    active_section: str | None = None
+
+    for raw_line in resume.splitlines():
+        line = raw_line.strip()
+        heading = re.match(r"^(#{1,6})\s+(.+)$", line)
+        if heading:
+            level = len(heading.group(1))
+            title = heading.group(2).strip().lower()
+            category = None
+            if "summary" in title or "profile" in title:
+                category = "summary"
+            elif "skill" in title or "technology" in title:
+                category = "skills"
+            elif "experience" in title or "employment" in title:
+                category = "experience"
+            elif "project" in title:
+                category = "projects"
+
+            if category:
+                active_section = category
+            elif level <= 2:
+                active_section = None
+            elif active_section:
+                sections[active_section].append(heading.group(2).strip())
+            continue
+
+        if not active_section or not line:
+            continue
+        if re.search(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}", line):
+            continue
+        if re.search(r"\+?\d[\d .()-]{8,}\d", line):
+            continue
+        line = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", line)
+        line = re.sub(r"https?://\S+", "", line).strip()
+        if line:
+            sections[active_section].append(line)
+
+    compact_parts = []
+    for section, budget in section_budgets.items():
+        text = _clip_text(" ".join(sections[section]), budget)
+        if text:
+            compact_parts.append(f"{section.title()}: {text}")
+
+    if compact_parts:
+        return "\n".join(compact_parts)
+
+    # Handle resumes without recognizable Markdown section headings.
+    plain_text = re.sub(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}", "", resume)
+    plain_text = re.sub(r"\+?\d[\d .()-]{8,}\d", "", plain_text)
+    plain_text = re.sub(r"https?://\S+", "", plain_text)
+    return _clip_text(plain_text, 1200) or "Not provided."
+
+
+def _compact_job_requirements(
+    job_description: str | None, languages: list[str] | None
+) -> str:
+    """Select a few technical requirement sentences from a job description."""
+    if not job_description or not job_description.strip():
+        return "Not provided."
+
+    sentences = [
+        sentence.strip()
+        for sentence in re.split(r"(?<=[.!?])\s+", " ".join(job_description.split()))
+        if sentence.strip()
+    ]
+    if not sentences:
+        return _clip_text(job_description, 900)
+
+    technical_terms = (
+        "requir", "experienc", "proficien", "design", "develop", "build",
+        "distributed", "scal", "performance", "reliab", "concurr", "goroutine",
+        "channel", "rest", "api", "json", "database", "postgres", "mongo",
+        "docker", "kubernetes", "microservice", "test", "efficient",
+    )
+    technical_patterns = [
+        re.compile(rf"\b{re.escape(term)}\w*\b") for term in technical_terms
+    ]
+    language_patterns = [
+        re.compile(rf"(?<!\w){re.escape(language.lower())}(?!\w)")
+        for language in (languages or [])
+        if language
+    ]
+
+    def score(sentence: str) -> int:
+        lowered = sentence.lower()
+        return sum(pattern.search(lowered) is not None for pattern in technical_patterns) + 3 * sum(
+            pattern.search(lowered) is not None for pattern in language_patterns
+        )
+
+    ranked_indices = sorted(
+        range(len(sentences)),
+        key=lambda index: (-score(sentences[index]), index),
+    )
+
+    selected: list[tuple[int, str]] = []
+    selected_chars = 0
+    for index in ranked_indices:
+        if len(selected) >= 5:
+            break
+        sentence = sentences[index]
+        available_chars = 900 - selected_chars - 2
+        if available_chars <= 0:
+            continue
+        if len(sentence) > available_chars:
+            if selected:
+                continue
+            sentence = _clip_text(sentence, available_chars)
+        selected.append((index, sentence))
+        selected_chars += len(sentence) + 2
+    selected.sort(key=lambda item: item[0])
+
+    return "\n".join(f"- {sentence}" for _, sentence in selected)
 
 
 class State(TypedDict):
@@ -85,6 +237,25 @@ def generate(state: State, system_message: SystemMessage):
     messages_for_llm: List[BaseMessage] = [system_message, *messages[-MAX_HISTORY:]]
     response = llm.invoke(messages_for_llm)
 
+    usage = getattr(response, "usage_metadata", None) or {}
+    legacy_usage = (
+        getattr(response, "response_metadata", None) or {}
+    ).get("token_usage", {})
+    input_tokens = usage.get("input_tokens", legacy_usage.get("prompt_tokens"))
+    output_tokens = usage.get("output_tokens", legacy_usage.get("completion_tokens"))
+    total_tokens = usage.get("total_tokens", legacy_usage.get("total_tokens"))
+    if total_tokens is None and input_tokens is not None and output_tokens is not None:
+        total_tokens = input_tokens + output_tokens
+    if any(value is not None for value in (input_tokens, output_tokens, total_tokens)):
+        logger.info(
+            "Groq token usage | input=%s output=%s total=%s",
+            input_tokens if input_tokens is not None else "?",
+            output_tokens if output_tokens is not None else "?",
+            total_tokens if total_tokens is not None else "?",
+        )
+    else:
+        logger.info("Groq token usage unavailable in response metadata")
+
     question = cast(str, response.content)
     context_store.last_question = question
     get_stream_writer()({"content": question})
@@ -105,6 +276,8 @@ def create_workflow(
     namespace: str | None = None,
 ):
     """Create the LangGraph workflow for the interview agent"""
+    resume_context = _compact_resume(resume)
+    job_requirements = _compact_job_requirements(job_description, languages)
 
     def retrieve_with_languages(state: State):
         if languages:
@@ -132,13 +305,13 @@ def create_workflow(
         job_info = f"""
 You are **Candice**, an intelligent and professional AI interviewer representing **{company_name}**.
 
-Below is the candidate's Resume (in Markdown format):
-{resume}
+Candidate resume highlights:
+{resume_context}
 
 You are conducting an interview for the position of **{job_title}**.
 
-Below is the official job description:
-{job_description}
+Key job requirements:
+{job_requirements}
 
 The interview focuses on the following languages and technologies:
 {languages_str}
